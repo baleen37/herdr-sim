@@ -27,7 +27,7 @@ herdr-sim's Changes panel in place of the Herdr app's own: beside the focused te
 - Each look is one `herdr-sim --prs-json [--pid <claude pid>] [--cwd <folder>]`, which prints `{ session, changes, branch, prs }`. `changes` covers the terminal's folder and every folder the session worked in, a row per checkout with uncommitted changes (new files' lines counted). herdr-sim keeps PR details between runs by its Changes pane's rule (`fresh`: open PRs 30 s, merged and closed 10 min, a failed fetch 10 min) in `$TMPDIR/herdr-sim/app-prs.json`, and finds the branch PR as its sidebar does (`Cache::branch_state`, keyed `<checkout>#<branch>`) in `app-cache.json`, which also remembers how far each transcript was read.
 - A Claude Code terminal (agent `app` `claude-code`) passes its foreground pid (`terminals()[i].foreground.pid`). herdr-sim reads `~/.claude/sessions/<pid>.json`, follows a `/background` job to its session, and lists the transcript's `pr-link` records and the folders its tools worked in.
 - A terminal on another machine (`machine/t1`) shows nothing. A Codex terminal shows its folder's changes and branch PR only.
-- The keys block removes the old PRs button's `sim-prs` from shared `workspace.panels` once.
+- The keys block turns the old PRs button's `sim-prs` in shared `workspace.panels` into `changes`, and removes an empty list (an earlier version left `[]`), so the tab bar keeps Changes open across spaces and shows its Files and Changes buttons.
 
 ## Built from
 

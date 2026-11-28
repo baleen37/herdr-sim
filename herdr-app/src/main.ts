@@ -99,8 +99,13 @@ export default class SimPrs extends View {
     if (props()?.keys) {
       this.keys = true;
       // The old PRs button put this here; left in, the tab bar restores a child that is gone.
+      // Dropping it once left [], and the tab bar restores (and shows buttons for) only what
+      // this lists: it becomes Changes, and an empty list goes so the tab bar's default applies.
       const panels = shared("workspace.panels") as string[] | undefined;
-      if (panels?.includes(MOD)) setShared("workspace.panels", panels.filter((p) => p !== MOD));
+      if (panels?.includes(MOD) || panels?.length === 0) {
+        const kept = [...new Set(panels.map((p) => (p === MOD ? PANEL : p)))];
+        setShared("workspace.panels", kept.length ? kept : null);
+      }
       cx.spawn(async (cx: AsyncContext) => {
         for (;;) {
           if ((await nextCommand()) !== "toggle") continue;
