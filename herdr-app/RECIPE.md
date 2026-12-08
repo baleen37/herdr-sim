@@ -30,7 +30,7 @@ herdr-sim's side rail for the Herdr app, modeled on Claude Code's right rail: a 
 - Each look is one `herdr-sim --rails-json [--pid <claude pid>] [--codex-title <title>] [--cwd <folder>]`, which prints `{ session, environment, changes, branch, prs, tasks }`.
   - `changes` covers the terminal's folder and every folder the session worked in.
   - PR details are kept between runs (`fresh`: open PRs 30 s, merged and closed 10 min, a failed fetch 10 min) in `$TMPDIR/herdr-sim/app-prs.json`; the branch PR as the sidebar finds it, in `app-cache.json`.
-  - Tasks come from the transcript, read only past where the last run stopped (`app-tasks.json`).
+  - Tasks come from the transcript, read only past where the last run stopped (`app-tasks-v2.json`).
 - Tasks, Claude Code: a `tool_use` with `run_in_background` starts one (`Bash` → a command, `Agent` → an agent; an `async_launched` agent result too). Its result names the task id (`backgroundTaskId`, `agentId`). A result without one (denied, interrupted) marks it failed. A `<task-notification>` with that id, in a queued message or a user message (never a tool result quoting one), ends it with its `<status>`; one record may carry several. The output file is the notification's `<output-file>`, or `/private/tmp/claude-<uid>/<project>/<session>/tasks/<id>.output` while it runs.
 - Tasks, Codex: a `SubAgentActivity` `started` / `completed` pair (titled by its `agent_path`'s last part), and a command whose output says it is still running after its first wait (a `session_id`, or "session ID <n>"), run through code mode's `exec` or as a direct `exec_command` call, ended by the `CommandExecution` of that `process_id`. Both show as agents.
 - A terminal on another machine (`machine/t1`) shows nothing.
