@@ -1,6 +1,17 @@
 {
   "global": {
-    "cmd-shift-a": { "command": "pane.split", "args": { "direction": "right", "mod": "sim-rails" } }
+    "cmd-shift-a": { "command": "pane.split", "args": { "direction": "right", "mod": "sim-rails" } },
+    "cmd-shift-s": "tab.settle",
+    "alt-1": "agent.select:1",
+    "alt-2": "agent.select:2",
+    "alt-3": "agent.select:3",
+    "alt-4": "agent.select:4",
+    "alt-5": "agent.select:5",
+    "alt-6": "agent.select:6",
+    "alt-7": "agent.select:7",
+    "alt-8": "agent.select:8",
+    "alt-9": "agent.select:9",
+    "alt-0": "agent.select:10"
   },
   "mod:sim-rails": {
     "cmd-shift-a": "pane.close"

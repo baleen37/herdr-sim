@@ -131,7 +131,9 @@ keep a checkout in Changes, even when there are no added or removed lines.
    `cargo build --release`, linked into `~/.local/bin`).
 2. Run `herdr-app/scripts/install.sh`: it links the mod into
    `~/.config/herdr-app/mods/sim-rails`, so a `git pull` updates it, and adds
-   `cmd-shift-a` to `keys.json` unless that key is already yours. It also
+   `cmd-shift-a` (Session Rails), `cmd-shift-s` (settle the tab) and
+   `alt-1`…`alt-0` (the Nth agent) to `keys.json`, each unless that key is
+   already yours. It also
    removes what earlier installs left: the `sim-prs` link, the `herdr-sim`
    layout and its keys.
 
