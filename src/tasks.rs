@@ -249,6 +249,19 @@ fn claude_line(scan: &mut Scan, line: &str) {
         }
         return;
     }
+    // A task stopped with TaskStop: no notification follows, only this result.
+    // Anything else quoting the phrase (a prompt, a command) goes on below.
+    if line.contains("Successfully stopped task")
+        && let Some(v) = parse(line)
+        && v["type"] == "user"
+        && v["toolUseResult"]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Successfully stopped task"))
+        && let Some(id) = v["toolUseResult"]["task_id"].as_str()
+    {
+        scan.finish(id, "killed");
+        return;
+    }
     let started =
         line.contains(r#""run_in_background":true"#) && line.contains(r#""type":"assistant""#);
     // A result for a call started in the background, or an agent that went there on its own.
@@ -527,6 +540,44 @@ mod tests {
         );
         assert_eq!(scan.tasks[0].status.as_deref(), Some("completed"));
         assert_eq!(scan.tasks[0].output.as_deref(), Some("/tmp/x/bb1.output"));
+    }
+
+    #[test]
+    fn claude_task_stopped_with_task_stop_ends() {
+        let tasks = feed(
+            &[
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"python3 -m http.server","run_in_background":true}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1"}]},"toolUseResult":{"backgroundTaskId":"bb1"}}"#,
+                // The request log quotes it too: only the user record counts.
+                r#"{"type":"api-request-blob","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2"}]},"toolUseResult":{"message":"Successfully stopped task: bb1","task_id":"bb1"}}"#,
+            ],
+            claude_line,
+        );
+        assert_eq!(tasks[0].status, None);
+
+        let mut scan = Scan {
+            tasks,
+            ..Scan::default()
+        };
+        claude_line(
+            &mut scan,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2"}]},"toolUseResult":{"message":"Successfully stopped task: bb1 (python3 -m http.server)","task_id":"bb1","task_type":"local_bash"}}"#,
+        );
+        assert_eq!(scan.tasks[0].status.as_deref(), Some("killed"));
+    }
+
+    #[test]
+    fn claude_task_quoting_the_stop_phrase_still_starts() {
+        let tasks = feed(
+            &[
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"rg 'Successfully stopped task' ~/.claude","run_in_background":true}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1"}]},"toolUseResult":{"backgroundTaskId":"bb1"}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_9"}]},"toolUseResult":{"status":"async_launched","agentId":"a01","description":"review","prompt":"Successfully stopped task"}}"#,
+            ],
+            claude_line,
+        );
+        let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["bb1", "a01"]);
     }
 
     #[test]

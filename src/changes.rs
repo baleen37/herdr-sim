@@ -882,7 +882,8 @@ fn fresh(state: &str, age: Duration) -> bool {
 const APP_CACHE: &str = "app-cache.json";
 const APP_PRS: &str = "app-prs.json";
 /// How far each transcript was read for background tasks, and what was found.
-const APP_TASKS: &str = "app-tasks.json";
+/// Renamed when the reading changes, so transcripts already read are read again.
+const APP_TASKS: &str = "app-tasks-v2.json";
 
 /// The checkouts holding `dirs` that have uncommitted changes, each once and
 /// in order, as the pane's `± repo +a -d` rows: `{ top, repo, branch, diff }`,
@@ -974,6 +975,8 @@ pub fn app_json(
     let _ = cache.save(&cache_path);
     let environment = cwd.map(|cwd| environment(home, cwd, repo.as_ref(), slug.as_deref()));
     let tasks_path = state_dir.join(APP_TASKS);
+    // The name before v2: read the old way, nothing reads it now.
+    let _ = std::fs::remove_file(state_dir.join("app-tasks.json"));
     let mut task_state = herdr_sim::tasks::TaskState::load(&tasks_path);
     let kind = if codex_title.is_some() {
         "codex"
