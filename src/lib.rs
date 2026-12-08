@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 pub mod layout;
+pub mod tasks;
 
 /// Seconds an open PR's state is trusted. Merged and closed PRs never change.
 pub const OPEN_TTL_SECS: u64 = 60;
@@ -1391,37 +1392,28 @@ impl Cache {
         if file.metadata().map_or(0, |m| m.len()) < scanned.offset {
             *scanned = Scanned::default();
         }
-        let mut reader = BufReader::new(file);
-        if reader.seek(SeekFrom::Start(scanned.offset)).is_ok() {
-            let mut line = Vec::new();
-            // A line without its newline is still being written; take it next time.
-            while matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0)
-                && line.ends_with(b"\n")
-            {
-                scanned.offset += line.len() as u64;
-                for hit in extract(&String::from_utf8_lossy(&line)) {
-                    match hit {
-                        Hit::Pr(url) => scanned.urls.push(url),
-                        Hit::Activity(t) => scanned.last = scanned.last.max(Some(t)),
-                        Hit::Prompt(p) => {
-                            scanned.prompt.get_or_insert(p);
+        read_appended(file, &mut scanned.offset, |line| {
+            for hit in extract(line) {
+                match hit {
+                    Hit::Pr(url) => scanned.urls.push(url),
+                    Hit::Activity(t) => scanned.last = scanned.last.max(Some(t)),
+                    Hit::Prompt(p) => {
+                        scanned.prompt.get_or_insert(p);
+                    }
+                    Hit::Dir(d) => {
+                        if !scanned.dirs.contains(&d) {
+                            scanned.dirs.push(d);
                         }
-                        Hit::Dir(d) => {
-                            if !scanned.dirs.contains(&d) {
-                                scanned.dirs.push(d);
-                            }
-                        }
-                        // A generated title never replaces one the user chose.
-                        Hit::Title { custom, text } => {
-                            if custom || !scanned.title.as_ref().is_some_and(|(c, _)| *c) {
-                                scanned.title = Some((custom, text));
-                            }
+                    }
+                    // A generated title never replaces one the user chose.
+                    Hit::Title { custom, text } => {
+                        if custom || !scanned.title.as_ref().is_some_and(|(c, _)| *c) {
+                            scanned.title = Some((custom, text));
                         }
                     }
                 }
-                line.clear();
             }
-        }
+        });
         Found {
             urls: scanned.urls.clone(),
             title: scanned.title.as_ref().map(|(_, t)| t.clone()),
@@ -1439,6 +1431,21 @@ impl PrState {
             Self::Merged => "MERGED",
             Self::Closed => "CLOSED",
         }
+    }
+}
+
+/// Feeds `f` each complete line of `file` past `*offset`, moving `offset` past
+/// it. A line without its newline is still being written: it is taken next time.
+fn read_appended(file: File, offset: &mut u64, mut f: impl FnMut(&str)) {
+    let mut reader = BufReader::new(file);
+    if reader.seek(SeekFrom::Start(*offset)).is_err() {
+        return;
+    }
+    let mut line = Vec::new();
+    while matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) && line.ends_with(b"\n") {
+        *offset += line.len() as u64;
+        f(&String::from_utf8_lossy(&line));
+        line.clear();
     }
 }
 

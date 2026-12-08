@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Session Rails",
+  "focusable": true,
+  "palette": [
+    { "title": "Session Rails", "command": "pane.split", "args": { "direction": "right", "mod": "sim-rails" }, "words": "prs changes tasks environment" }
+  ]
+}

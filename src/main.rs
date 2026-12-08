@@ -72,7 +72,7 @@ const FLAGS: [&str; 7] = [
     "--animate",
     "--toggle-changes",
     "--toggle-order",
-    "--prs-json",
+    "--rails-json",
 ];
 
 fn main() -> Result<()> {
@@ -113,8 +113,9 @@ fn main() -> Result<()> {
         let home = PathBuf::from(env::var("HOME").context("HOME is not set")?);
         return changes::run(&herdr_bin, &home, &state_dir);
     }
-    if env::args().any(|a| a == "--prs-json") {
-        // For the Herdr app's sim-prs panel: `--prs-json [--pid <claude pid>] [--cwd <dir>]`.
+    if env::args().any(|a| a == "--rails-json") {
+        // For the Herdr app's Session Rails panel:
+        // `--rails-json [--pid <claude pid>] [--cwd <dir>] [--codex-title <title>]`.
         let home = PathBuf::from(env::var("HOME").context("HOME is not set")?);
         let args: Vec<String> = env::args().collect();
         let value = |flag: &str| {

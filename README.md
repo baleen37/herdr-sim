@@ -96,49 +96,46 @@ Herdr runs the plugin at server startup, whenever an agent's status changes,
 when a pane is focused or closed, and when a workspace or worktree is created
 or opened.
 
-## Herdr app panel
+## Herdr app: Session Rails
 
-The Herdr desktop app (`herdr-app`) has no plugin hooks, so this Changes panel
-comes to it as a mod and a layout, `herdr-sim`, where it takes the place of the
-app's own Changes (the tab bar's Changes button, or `cmd-shift-c`):
+The Herdr desktop app (`herdr-app`) has no plugin hooks, so herdr-sim comes to
+it as a mod, `sim-rails`, on top of Herdr's own `main` layout: no layout of its
+own. `cmd-shift-a` (or "Session Rails" in the palette) opens it as a pane right
+of the terminals, 380 px wide, as Claude Code's right rail; `cmd-shift-a` again
+(or `q` in it) closes it. It follows the focused terminal in its tab:
 
-- **Uncommitted**: a `± repo +12 −3` row per checkout the focused Claude Code or Codex
-  session worked in that has uncommitted changes.
-- **This branch** and **This session**: the branch's PR and the PRs the
-  session touched, newest first. A click opens one in the browser.
-- **Diff**: a checkout row, or a PR's Diff, opens this repo's diff view
-  (`--diff-pane`, with its keys) right of the terminal, the panel closed;
-  `q` brings the panel back.
+- **Environment**: the folder (`herdr-sim · ~/dev`), branch and `owner/repo`.
+- **Changes**: a `± repo +12 −3` row per checkout the focused Claude Code or
+  Codex session worked in that has uncommitted changes, then the branch's PR
+  and the PRs the session touched, newest first. A PR opens in the browser; its
+  `⋯` (or `d`) opens the diff. A checkout row opens its diff: this repo's diff
+  view (`--diff-pane`) right of the terminal.
+- **Background tasks**: the session's running background commands and
+  subagents (Claude Code), long-running commands and `spawn_agent` subagents
+  (Codex), with the finished ones folded under one row. A Claude Code command
+  opens its output (`tail -f`) right of the terminal.
 
-The mod (TypeScript in `herdr-app/src/`, built to `herdr-app/mods/sim-prs/`)
-only draws: each look runs `herdr-sim --prs-json`, which finds the session
-from the Claude process's pid or Codex terminal's title, the checkouts' changes and the PR details,
-reusing what it fetched between runs.
+The mod (TypeScript in `herdr-app/src/`, built to `herdr-app/mods/sim-rails/`)
+only draws: each look runs `herdr-sim --rails-json`, which finds the session
+from the Claude process's pid or Codex terminal's title, the checkouts' changes,
+the PR details (reusing what it fetched between runs) and the tasks (reading
+each transcript only past where it last stopped).
 
 Codex terminals are matched by their current title in
 `~/.codex/session_index.jsonl`, including Herdr's ` | folder` suffix. A duplicate
 or missing name is left unmatched instead of showing another session's PRs.
 The focused checkout still appears. Binary, empty and mode-only changes also
-keep a checkout in Uncommitted, even when there are no added or removed lines.
+keep a checkout in Changes, even when there are no added or removed lines.
 
-1. Put a herdr-sim with `--prs-json` on `PATH` (this checkout's
+1. Put a herdr-sim with `--rails-json` on `PATH` (this checkout's
    `cargo build --release`, linked into `~/.local/bin`).
 2. Run `herdr-app/scripts/install.sh`: it links the mod into
-   `~/.config/herdr-app/mods/sim-prs`, so a `git pull` updates it, adds (or
-   updates, if unedited) the `herdr-sim` layout, and adds `cmd-shift-c` to
-   `keys.json` unless that key is already yours.
-3. `herdr-app do layout.switch --name herdr-sim`.
+   `~/.config/herdr-app/mods/sim-rails`, so a `git pull` updates it, and adds
+   `cmd-shift-a` to `keys.json` unless that key is already yours. It also
+   removes what earlier installs left: the `sim-prs` link, the `herdr-sim`
+   layout and its keys.
 
-`herdr-sim` also swaps the Agents list for `sim-agents`: Herdr's own `agents` mod
-(cloned from 0.1.13) with each row's PRs as icons on the right, as `$pr` does in
-the terminal Herdr. They are the session's PRs and its branch's, coloured by
-state (open, draft, merged, closed); a click opens one, hover shows its title.
-Every 30 s it runs `herdr-sim --prs-json` per local agent. Being a clone, it
-does not follow Herdr's updates to `agents`.
-
-In a layout of your own, set the `panel-body` stack's `changes` child to
-`{ "mod": "sim-prs" }`, and add `{ "mod": "sim-prs", "props": { "keys": true } }` as a
-0px block beside `tabs` (it takes the toggle key and brings the panel back after a diff). How it looks and behaves: [herdr-app/RECIPE.md](herdr-app/RECIPE.md).
+How it looks and behaves: [herdr-app/RECIPE.md](herdr-app/RECIPE.md).
 Working on it: `npm install`, `npm run types` (the app's type files), then
 `npm run check`, `npm test`, `npm run build`. End-to-end checks, run by hand
 or by an agent: [herdr-app/scenarios/](herdr-app/scenarios/).

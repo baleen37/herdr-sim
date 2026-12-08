@@ -1,5 +1,5 @@
 {
-  // src/*.ts build to mods/sim-prs/*.js, the files Herdr loads. Settings follow
+  // src/*.ts build to mods/sim-rails/*.js, the files Herdr loads. Settings follow
   // the jsconfig.json Herdr writes into a mod (ES2022, no DOM lib, no strict null checks).
   "compilerOptions": {
     "target": "ES2022",
@@ -10,7 +10,7 @@
     "strictNullChecks": false,
     "rewriteRelativeImportExtensions": true,
     "rootDir": "src",
-    "outDir": "mods/sim-prs",
+    "outDir": "mods/sim-rails",
     "removeComments": false,
     "skipLibCheck": true
   },

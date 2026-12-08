@@ -1,59 +1,49 @@
-# app-panel: the Changes panel follows focus, opens diffs wide and comes back
+# app-panel: Session Rails opens, follows focus, and opens diffs and logs
 
-**What this covers**: `src/main.ts` as Herdr runs it in `herdr-sim`: the panel
-in the `changes` child (`showing`), the 0px keys block (`sim-prs.toggle`,
-`watchDiff`), refreshing on focus change and on coming back into view,
-staying idle while hidden, the Uncommitted rows, opening a diff
-(`openDiff`) and the panel's return, and the error row for a missing or
-too-old herdr-sim. The data itself is `cli-prs-json.md`'s.
+**What this covers**: `src/main.ts` as Herdr runs it on `main`: the toggle
+(`init` closing older copies), the one-step 380px fit, refreshing on focus
+change, the Environment / Changes / Background tasks sections, opening a diff
+(`openDiff`) and a log (`openLog`), and the error row for a missing or too-old
+herdr-sim. The data itself is `cli-rails-json.md`'s.
 
 ## Pre-state
-- Herdr running with `herdr-sim` shown and its window drawing (not covered:
-  `herdr-app shot` returns the last drawn frame; take two and compare).
-- `herdr-app check ~/.config/herdr-app/mods/sim-prs` passes; `herdr-sim` on
+- Herdr running on `main` with its window in front and drawing (`herdr-app shot`
+  returns the last drawn frame; take two and compare).
+- `herdr-app check ~/.config/herdr-app/mods/sim-rails` passes; `herdr-sim` on
   `PATH` is this checkout's release build.
+- A space of its own for the test, so no one's work tab gets the splits:
+  `herdr-app do space.new --folder $W` (below), and note the space you came from.
 - A worktree of this repo on `fix/sidebar-session-state` (PR #61, merged) at
-  `$W`, with one uncommitted edit (`echo x >> $W/README.md`).
-- Note the focused terminal (`herdr-app status` → `agent`) to come back to.
-- Layout state, the ground truth for open/closed:
-  `layouts/.state/herdr-sim.json` → `nodes.panel.hidden`, `nodes.panel-body.active`.
+  `$W`, with one uncommitted edit (`echo x >> $W/README.md`), and a Claude Code
+  session in it that has started `sleep 120` with `run_in_background`.
 
 ## Steps
-1. Toggle: `herdr-app do sim-prs.toggle` three times, from open on Changes; then
-   `layout.select {stack: panel-body, child: files}` and toggle once more.
-2. New tab in the worktree: `herdr-app do tab.new --folder $W`; wait 5 s; shot.
-3. Click the Uncommitted row (by hand); shot; in the diff press `j`, then `q`; wait 2 s; shot.
-4. Click #61's Diff (by hand); shot; `q`.
-5. Click #61's title: the browser opens the PR.
-6. In a diff of `$W`, press `e`; shot; quit the editor; shot.
-7. Back to the first terminal; hide the panel and compare
-   `$TMPDIR/herdr-sim/app-cache.json`'s mtime over 25 s; show it and wait 5 s.
-8. Move `~/.local/bin/herdr-sim` aside, wait 12 s, shot; then a script there that
-   prints nothing; wait 12 s, shot; restore the link.
+1. With the Claude terminal focused, press `cmd-shift-a`; wait 2 s; shot.
+2. Press `cmd-shift-a` again (terminal focused); then open it again, move into
+   it (`cmd-alt-→`) and press `cmd-shift-a`.
+3. Open it; click the `± herdr-sim` row; shot; `q` in the diff.
+4. Click #61's `⋯`, then Diff; shot; `q`. Click #61's title.
+5. Click the `sleep 120` task row; shot. Wait until it finishes; shot.
+6. Move `~/.local/bin/herdr-sim` aside, wait 12 s, shot; restore it.
 
 ## Expected
-1. hidden/active: closed → open on `changes` → closed; from Files → open on `changes`.
-   Fails if a toggle opens Files or does nothing.
-2. "Uncommitted": `± herdr-sim` with `+1` (the worktree's edit); "This branch":
-   `Merged` #61 with a Diff button.
-3. The panel closes and a diff of the worktree (`· uncommitted`, README.md)
-   fills a split right of the terminal; `j` moves; after `q` the split is gone
-   and the panel is open on Changes again. Fails if the panel stays closed.
-4. A diff of PR #61 (its files) opens the same way; `q` brings the panel back.
-5. github.com/baleen37/herdr-sim/pull/61 in the browser; no diff opens.
-6. The editor opens zoomed at the file and line; quitting it shows the diff.
-7. Hidden: mtime unchanged over 25 s. Shown: newer within 5 s.
-8. A red row naming the missing program; then "herdr-sim doesn't know
-   --prs-json: update it"; both clear once the link is back.
+1. A pane titled "Session Rails" right of the terminal, about 380px wide
+   (`herdr-app shot`), reached in one move. Environment: `<worktree> · ~/…`,
+   `fix/sidebar-session-state`, `baleen37/herdr-sim`. Changes: `± herdr-sim +1`,
+   then #61 with a purple dot. Background tasks: the sleep with a spinner.
+2. Both presses close the rails and leave no blank pane. Fails if a pane stays.
+3. A diff of the worktree fills a split right of the terminal; `q` removes it.
+4. The PR's diff opens the same way; the title opens github.com/…/pull/61.
+5. A split with `tail -f` of the task's output. After it finishes the row
+   moves under "1 finished" (or more), `✓`.
+6. A red row naming the problem; it clears once the link is back.
 
 ## Cleanup
-Restore `~/.local/bin/herdr-sim`, close the step-2 tab
-(`tab.close --id <tab> --confirmed true`), remove the worktree and its
-branch, focus the noted terminal again.
+Restore `~/.local/bin/herdr-sim`, close the test space, remove the worktree
+and its branch, go back to the noted space.
 
 ## Sharp edges
-- Steps 3–6 need clicks and keys in the window: Herdr has no command that
-  clicks a row. A person, or an agent with screen control, does them.
-- A linked mod doesn't reload on save: `layout.switch` away and back first.
-- `layout.select` right after `layout.switch` can fail ("no stack panel-body"):
-  wait a second between them.
+- Steps 3–5 need clicks in the window: Herdr has no command that clicks a row.
+- A linked mod doesn't reload on save: close and reopen the rails.
+- `herdr-app do pane.split {mod: sim-rails}` works too, but splits the
+  focused pane: in someone's active tab it lands beside their work.

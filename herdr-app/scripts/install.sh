@@ -1,48 +1,42 @@
 #!/bin/sh
-# Links the sim-prs mod (built from src/ by `npm run build`), sim-agents, sim-folders and sim-tabs into the Herdr
-# app's home, so a `git pull` here updates it, and adds the herdr-sim layout. Never overwrites: a layout already there is
-# left as it is (it may hold your edits), and a sim-prs folder that isn't this
-# link stops the install.
+# Links the sim-rails mod (built from src/ by `npm run build`) into the Herdr app's
+# home, so a `git pull` here updates it, and binds cmd-shift-a to open Session
+# Rails beside Herdr's own `main` layout. No layout of its own: the rails are a
+# pane. A sim-rails folder that isn't this link stops the install.
 set -eu
 src=$(cd "$(dirname "$0")/.." && pwd)
 app=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
-# sim-prs: the Changes panel. sim-agents: Herdr's Agents list with each row's PR icons.
-# sim-folders: Herdr's Spaces list with folders.
-# sim-tabs: cmd-w keeps the closed tab's terminals running so cmd-shift-w can reopen it.
-mods="sim-prs sim-agents sim-folders sim-tabs"
-for name in $mods; do
-  mod="$app/mods/$name"
-  if [ -L "$mod" ] && [ "$(readlink "$mod")" = "$src/mods/$name" ]; then
-    echo "mod: $name already linked"
-  elif [ -e "$mod" ] || [ -L "$mod" ]; then
-    echo "mod: $mod exists and isn't a link to this checkout; move it away first" >&2
-    exit 1
-  else
-    ln -s "$src/mods/$name" "$mod"
-    echo "mod: linked $mod"
+mod="$app/mods/sim-rails"
+if [ -L "$mod" ] && [ "$(readlink "$mod")" = "$src/mods/sim-rails" ]; then
+  echo "mod: sim-rails already linked"
+elif [ -e "$mod" ] || [ -L "$mod" ]; then
+  echo "mod: $mod exists and isn't a link to this checkout; move it away first" >&2
+  exit 1
+else
+  ln -s "$src/mods/sim-rails" "$mod"
+  echo "mod: linked $mod"
+fi
+
+# Earlier installs: links to mods that are gone, and the herdr-sim layout they wrote.
+for old in sim-prs sim-agents sim-folders sim-tabs; do
+  link="$app/mods/$old"
+  if [ -L "$link" ] && case "$(readlink "$link")" in "$src"/*) true ;; *) false ;; esac; then
+    rm "$link"; echo "mod: removed the old $old link"
   fi
 done
-
-# A layout already there is replaced only when it is a version this repo
-# committed (an earlier install, unedited); one with the person's edits stays.
-for f in herdr-sim.json herdr-sim.svg; do
-  dest="$app/layouts/$f"
-  if [ ! -e "$dest" ]; then
-    cp "$src/layouts/$f" "$dest"
-    echo "layout: added $f"
-  elif cmp -s "$src/layouts/$f" "$dest"; then
-    echo "layout: $f up to date"
-  elif git -C "$src" log --format=%H -- "layouts/$f" | while read -r rev; do
-    git -C "$src" show "$rev:herdr-app/layouts/$f" 2>/dev/null | cmp -s - "$dest" && exit 0
-  done; then
-    cp "$src/layouts/$f" "$dest"
-    echo "layout: updated $f"
-  else
-    echo "layout: $f has your edits, kept (diff it with $src/layouts/$f)"
+layout="$app/layouts/herdr-sim.json"
+# Kept aside rather than deleted, in case it was edited by hand.
+if [ -f "$layout" ] && grep -q '"cloned_from"' "$layout"; then
+  aside="$layout.old-$(date +%Y%m%d%H%M%S)"
+  mv "$layout" "$aside"; echo "layout: moved the herdr-sim layout an earlier install wrote to $(basename "$aside")"
+  [ -f "${layout%.json}.svg" ] && mv "${layout%.json}.svg" "${layout%.json}.svg.old-${aside##*.old-}"
+  if grep -q '"layout": *"herdr-sim"' "$app/shared.json" 2>/dev/null; then
+    echo "layout: herdr-sim was the active layout; switch back with: herdr-app do layout.switch --name main"
   fi
-done
+fi
 
-# keys.json: add this layout's keys, never replacing one the person bound.
+# keys.json: add the mod's keys, never replacing one the person bound. Keys an
+# earlier install bound (the herdr-sim layout's, sim-prs and the gone mods') are removed.
 python3 - "$src/keys.json" "$app/keys.json" <<'PY'
 import json, sys
 ours, path = json.load(open(sys.argv[1])), sys.argv[2]
@@ -50,37 +44,39 @@ try:
     keys = json.load(open(path))
 except FileNotFoundError:
     keys = {}
-added = []
-# The layout was main-sim before it was herdr-sim: carry the person's keys over.
-if "layout:main-sim" in keys and "layout:herdr-sim" not in keys:
-    keys["layout:herdr-sim"] = keys.pop("layout:main-sim")
-    added.append("layout:main-sim renamed to layout:herdr-sim")
+gone = ("sim-prs.", "sim-agents.", "sim-folders.", "sim-tabs.")
+stale = lambda a: (isinstance(a, str) and a.startswith(gone)) or (isinstance(a, dict) and a.get("args", {}).get("mod") == "sim-prs")
+changed = []
+for section in [s for s in keys if s in ("global", "layout:herdr-sim", "mod:sim-prs")]:
+    for key, action in list(keys[section].items()):
+        if section != "global" or stale(action):
+            del keys[section][key]
+            changed.append(f"removed {section} {key}")
+    if not keys[section]:
+        del keys[section]
 for section, binds in ours.items():
     have = keys.setdefault(section, {})
     for key, action in binds.items():
         if key not in have:
             have[key] = action
-            added.append(f"{section} {key}")
+            changed.append(f"added {section} {key}")
         elif have[key] != action:
             print(f"keys: {section} {key} is yours ({have[key]}), kept")
-if added:
+if changed:
     with open(path, "w") as f:
         json.dump(keys, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    print("keys: added " + ", ".join(added))
+    print("keys: " + ", ".join(changed))
 PY
 
-for name in $mods; do herdr-app check "$app/mods/$name"; done
+herdr-app check "$mod"
 
-# The panel runs `herdr-sim --prs-json`. An older herdr-sim ignores the flag and
+# The rails run `herdr-sim --rails-json`. An older herdr-sim fails on the flag or
 # prints nothing, so look for the JSON rather than the exit code.
 if ! command -v herdr-sim >/dev/null 2>&1; then
-  echo "herdr-sim isn't on PATH: the panel will show an error until it is" >&2
+  echo "herdr-sim isn't on PATH: the rails will show an error until it is" >&2
   echo "  (cargo build --release here, then link target/release/herdr-sim into ~/.local/bin)" >&2
-elif ! herdr-sim --prs-json 2>/dev/null | grep -q '"prs"'; then
-  echo "herdr-sim on PATH ($(command -v herdr-sim)) doesn't know --prs-json: update it" >&2
+elif ! herdr-sim --rails-json 2>/dev/null | grep -q '"tasks"'; then
+  echo "herdr-sim on PATH ($(command -v herdr-sim)) doesn't know --rails-json: update it" >&2
 fi
-if [ -e "$app/layouts/main-sim.json" ]; then
-  echo "layout: main-sim is now herdr-sim; switch to herdr-sim, then delete $app/layouts/main-sim.json and .svg" >&2
-fi
-echo "Switch to it with: herdr-app do layout.switch --name herdr-sim"
+echo "Open Session Rails with cmd-shift-a (or \"Session Rails\" in the palette)"
