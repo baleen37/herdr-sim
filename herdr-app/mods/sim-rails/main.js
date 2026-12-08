@@ -331,6 +331,13 @@ export default class SimRails extends View {
     render(cx) {
         if (this.closing)
             return div();
+        // Left alone in its tab (every other pane closed), the rails close too: they follow nothing.
+        // That close redraws this pane, so render sees it; the close itself runs in a task (see Watch out).
+        const me = ours(this.tab)[0];
+        if (me && panes().every((p) => p.tab !== this.tab || p.mod === MOD)) {
+            this.closing = true;
+            cx.spawn(async () => { run("pane.close", { pane: me.pane }); });
+        }
         const t = theme();
         // Ask again when the focused terminal changes.
         const context = JSON.stringify(this.target());
