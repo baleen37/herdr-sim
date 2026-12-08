@@ -1049,7 +1049,8 @@ fn environment(home: &Path, cwd: &str, repo: Option<&crate::Repo>, slug: Option<
         Err(_) => p.display().to_string(),
     });
     json!({
-        "folder": path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        // `/` has no last component: show the path itself.
+        "folder": path.file_name().map_or_else(|| cwd.to_string(), |n| n.to_string_lossy().into_owned()),
         "parent": parent,
         "branch": repo.and_then(|r| r.branch.as_deref()),
         "repo": slug,

@@ -23,7 +23,7 @@ herdr-sim's side rail for the Herdr app, modeled on Claude Code's right rail: a 
 
 - `cmd-shift-a` (global: `pane.split {direction: right, mod: sim-rails}`) or the palette's "Session Rails" opens it right of the focused pane. The new copy finds the tab's older copies in `panes()` and closes them and itself, so the same key closes it; from a terminal that means one split that shows and goes. With the rails focused, `mod:sim-rails` binds `cmd-shift-a` to `pane.close`, and `q` closes too.
 - Width: the pane measures itself once (`on_size_change`, divided by `settings().zoom`) and moves its left edge once with `herdr-app do pane.resize {pane, direction: right, px}` to 380px. One move, no shaking.
-- It follows the focused terminal in its own tab (`focused()`'s pane in `panes()`: `terminal`, `cwd`). Focused itself, it keeps the last terminal; opened with no terminal focused, it takes the tab's first. It looks again whenever that changes, and every 10 seconds while open.
+- It follows the focused terminal in its own tab (`focused()`'s pane in `panes()`: `terminal`, `cwd`). Focused itself, or with another tab shown, it keeps the last terminal while that terminal lives; otherwise it takes the tab's first. It looks again whenever that changes, and every 10 seconds while its tab is shown. Rows show only for the terminal they were looked up for: after focus moves, the old terminal's rows go until the new ones come.
 - A checkout row opens that checkout's diff (`checkout:<top>`). A PR row opens the PR in the browser (`xdg-open`, else `open`; `explorer` on Windows); its Diff opens the PR's diff (`pr:<url>`). Both split the session's terminal right with `env HERDR_SIM_DIFF_SOURCE=<source> herdr-sim --diff-pane`; `q` ends the diff and its pane goes.
 - A Claude Code command's row (one with an output file) splits `tail -n +1 -f <output>` right of the terminal. Agent rows only show.
 - The keyboard: `pane.go` moves into the rails (mod.json `focusable`). `j`/`k` (or arrows) move, `gg`/`G` go to the ends, `Enter` does the row's click, `d` the diff, `q` closes, `Escape` goes back left.
@@ -31,8 +31,8 @@ herdr-sim's side rail for the Herdr app, modeled on Claude Code's right rail: a 
   - `changes` covers the terminal's folder and every folder the session worked in.
   - PR details are kept between runs (`fresh`: open PRs 30 s, merged and closed 10 min, a failed fetch 10 min) in `$TMPDIR/herdr-sim/app-prs.json`; the branch PR as the sidebar finds it, in `app-cache.json`.
   - Tasks come from the transcript, read only past where the last run stopped (`app-tasks.json`).
-- Tasks, Claude Code: a `tool_use` with `run_in_background` starts one (`Bash` → a command, `Agent` → an agent; an `async_launched` agent result too). Its result names the task id (`backgroundTaskId`, `agentId`). A `<task-notification>` with that id ends it with its `<status>`. The output file is the notification's `<output-file>`, or `/private/tmp/claude-<uid>/<project>/<session>/tasks/<id>.output` while it runs.
-- Tasks, Codex: a `SubAgentActivity` `started` / `completed` pair (titled by its `agent_path`'s last part), and an `exec` call whose output carries a `session_id` (the command still running after its first wait), ended by the `CommandExecution` of that `process_id`. Both show as agents.
+- Tasks, Claude Code: a `tool_use` with `run_in_background` starts one (`Bash` → a command, `Agent` → an agent; an `async_launched` agent result too). Its result names the task id (`backgroundTaskId`, `agentId`). A result without one (denied, interrupted) marks it failed. A `<task-notification>` with that id, in a queued message or a user message (never a tool result quoting one), ends it with its `<status>`; one record may carry several. The output file is the notification's `<output-file>`, or `/private/tmp/claude-<uid>/<project>/<session>/tasks/<id>.output` while it runs.
+- Tasks, Codex: a `SubAgentActivity` `started` / `completed` pair (titled by its `agent_path`'s last part), and a command whose output says it is still running after its first wait (a `session_id`, or "session ID <n>"), run through code mode's `exec` or as a direct `exec_command` call, ended by the `CommandExecution` of that `process_id`. Both show as agents.
 - A terminal on another machine (`machine/t1`) shows nothing.
 
 ## Built from
@@ -51,7 +51,7 @@ herdr-sim's side rail for the Herdr app, modeled on Claude Code's right rail: a 
 - The mod folder is linked, not copied. Herdr doesn't draw a mod's own SVGs through a link, so the spinner is the shipped `mods/workspace-chrome/spinner.svg`, and a linked mod doesn't reload on save: close and reopen the rails.
 - `pane.split` takes `argv` but no environment: the diff source goes through `env`.
 - `hc get` run from a mod never returns: take the pid from `terminals()`, which carries `foreground`.
-- herdr-sim fails on a flag it doesn't know, so a binary older than the rails says so ("update it"); `scripts/install.sh` checks for the JSON.
+- herdr-sim fails on a flag it doesn't know, so a binary older than the rails shows its own error in the red row (`unknown flag --rails-json`); builds older still print nothing, shown as "herdr-sim doesn't know --rails-json: update it". `scripts/install.sh` checks for the JSON.
 - `theme()` is typed `Record<string, string>` while gpui-kit wants `` `#${string}` ``: `main.ts` casts it once. `npm run check` needs the app's own type files (`npm run types`); CI builds with `--noCheck` and fails when the committed `.js` differs from `src/`'s build.
 - `herdr-app shot` returns the last drawn frame: with the window covered it can be minutes old.
 - Herdr writes `gpui-kit.d.ts` and `jsconfig.json` into every mod folder; `.gitignore` keeps them out.

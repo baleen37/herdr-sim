@@ -47,13 +47,16 @@ fetches) and the task scan (`tasks.rs`, `app-tasks.json`). If the panel's data i
 6. Same `prs` as 5. Fails with `session` `pane` or no PRs.
 7. `session` null.
 8. `prs` empty, and `app-prs.json` holds the URL with an `at` and no `title`.
-9. First run: `tasks` is one `{"id":"bb1","kind":"bash","title":"Rebuild","status":null}`.
+9. First run: `tasks` is one task with `id` `bb1`, `kind` `bash`, `title` `Rebuild`,
+   `status` null, `started` the record's time, and `output` null or its output
+   file (compare those fields, not the whole object).
    Second run: the same with `status` `completed`. Fails if the task appears twice
    (the scan didn't resume from `app-tasks.json`) or never completes.
 10. Worktree: `branch.url` `https://github.com/baleen37/herdr-sim/pull/61`,
    `MERGED`; `environment` names the worktree's folder, `~`-shortened parent,
-   branch and `baleen37/herdr-sim`. Outside git and detached: `branch` null,
-   and `environment.branch` / `.repo` null.
+   branch and `baleen37/herdr-sim`. Outside git: `branch` null and
+   `environment.branch` / `.repo` null. Detached HEAD: `branch` and
+   `environment.branch` null, `environment.repo` still `baleen37/herdr-sim`.
 
 ## Cleanup
 `git worktree remove --force <worktree>`, delete its branch, `rm -rf $T`.
