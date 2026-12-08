@@ -1,6 +1,6 @@
 // Pure helpers, no herdr imports, so tests/ can run them under node.
 
-/** A PR as `herdr-sim --prs-json` prints it. */
+/** A PR as `herdr-sim --rails-json` prints it. */
 export interface Pr {
   url: string;
   number: string;
@@ -12,7 +12,7 @@ export interface Pr {
   deletions: number;
 }
 
-/** A checkout with uncommitted changes, as `herdr-sim --prs-json` prints it. */
+/** A checkout with uncommitted changes, as `herdr-sim --rails-json` prints it. */
 export interface Change {
   top: string;
   repo: string | null;
@@ -22,12 +22,35 @@ export interface Change {
   diff: string;
 }
 
-/** What `herdr-sim --prs-json` prints. */
-export interface Prs {
+/** Where the terminal is: its folder, the folder's parent (`~/dev`), branch and `owner/name`. */
+export interface Environment {
+  folder: string | null;
+  parent: string | null;
+  branch: string | null;
+  repo: string | null;
+}
+
+/** A background task of the session, as `herdr-sim --rails-json` prints it. */
+export interface Task {
+  id: string;
+  /** "bash" (a Claude Code background command, with an output file) or "agent". */
+  kind: "bash" | "agent";
+  title: string;
+  /** Unix seconds. */
+  started: number;
+  /** null while it runs. */
+  status: string | null;
+  output: string | null;
+}
+
+/** What `herdr-sim --rails-json` prints. */
+export interface Rails {
   session: string | null;
+  environment: Environment | null;
   changes: Change[];
   branch: Pr | null;
   prs: Pr[];
+  tasks: Task[];
 }
 
 /** "owner/name" from a PR URL, or "". */
@@ -44,4 +67,13 @@ export function stateOf(pr: Pick<Pr, "state" | "draft">): string {
 export function splitDiff(diff: string): [string, string] {
   const parts = diff.split(" ");
   return [parts.find((p) => p.startsWith("+")) ?? "", parts.find((p) => p.startsWith("-")) ?? ""];
+}
+
+/** How long ago `since` (Unix seconds) was, as the rails show it: "now", "6m", "2h", "3d". */
+export function ago(since: number, now: number): string {
+  const s = Math.max(0, Math.floor(now - since));
+  if (s < 60) return "now";
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
 }

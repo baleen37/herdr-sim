@@ -870,17 +870,19 @@ fn write_atomic(path: &Path, v: &Value) {
 }
 
 /// Fetched details stand this long: open PRs change (checks, comments);
-/// merged and closed ones barely do. The pane and `--prs-json` both ask.
+/// merged and closed ones barely do. The pane and `--rails-json` both ask.
 fn fresh(state: &str, age: Duration) -> bool {
     age < if state == "OPEN" { OPEN_TTL } else { DONE_TTL }
 }
 
-/// `--prs-json`'s own files in the state directory: the scan and branch cache
+/// `--rails-json`'s own files in the state directory: the scan and branch cache
 /// (a [`Cache`] like the main pass's, so a transcript is read only past where
 /// it was last read), and each PR's details with when they were fetched
 /// (`at`, Unix seconds).
 const APP_CACHE: &str = "app-cache.json";
 const APP_PRS: &str = "app-prs.json";
+/// How far each transcript was read for background tasks, and what was found.
+const APP_TASKS: &str = "app-tasks.json";
 
 /// The checkouts holding `dirs` that have uncommitted changes, each once and
 /// in order, as the pane's `± repo +a -d` rows: `{ top, repo, branch, diff }`,
@@ -917,10 +919,12 @@ fn app_changes(dirs: &[String]) -> Vec<Value> {
         .collect()
 }
 
-/// One run for the Herdr app's `sim-prs` panel: the uncommitted changes in
-/// the checkouts it worked in (`changes`), the PRs the Claude Code session
-/// in process `pid` or Codex session named by `codex_title` touched, newest first, and the PR of the branch
-/// checked out in `cwd`, with the details this pane shows.
+/// One run for the Herdr app's Session Rails panel: where the terminal is
+/// (`environment`), the uncommitted changes in the checkouts it worked in
+/// (`changes`), the PRs the Claude Code session in process `pid` or Codex
+/// session named by `codex_title` touched, newest first, the PR of the branch
+/// checked out in `cwd`, with the details this pane shows, and the session's
+/// background tasks (`tasks`, oldest first).
 pub fn app_json(
     home: &Path,
     state_dir: &Path,
@@ -953,18 +957,34 @@ pub fn app_json(
         .chain(scanned.into_iter().flat_map(|s| s.dirs))
         .collect();
     let changes = app_changes(&dirs);
+    // One `git` for the branch PR and the Environment rows; the slug only once too.
+    let repo = cwd.and_then(crate::git_repo);
+    let slug = repo.as_ref().and_then(|r| github_slug(&r.top));
     // As the main pass finds a Space's PR, under the same key and rules.
-    let branch = cwd.and_then(crate::git_repo).and_then(|repo| {
-        let name = repo.branch?;
+    let branch = repo.as_ref().and_then(|repo| {
+        let name = repo.branch.as_ref()?;
         let key = format!("{}#{name}", repo.top);
-        let pr = cache.branch_state(&key, now, || crate::gh_branch_pr(&repo.top, &name));
+        let pr = cache.branch_state(&key, now, || crate::gh_branch_pr(&repo.top, name));
         Some(format!(
             "https://github.com/{}/pull/{}",
-            github_slug(&repo.top)?,
+            slug.as_ref()?,
             pr.number?
         ))
     });
     let _ = cache.save(&cache_path);
+    let environment = cwd.map(|cwd| environment(home, cwd, repo.as_ref(), slug.as_deref()));
+    let tasks_path = state_dir.join(APP_TASKS);
+    let mut task_state = herdr_sim::tasks::TaskState::load(&tasks_path);
+    let kind = if codex_title.is_some() {
+        "codex"
+    } else {
+        "claude"
+    };
+    let tasks = session
+        .as_deref()
+        .map(|id| herdr_sim::tasks::tasks(home, kind, id, &mut task_state))
+        .unwrap_or_default();
+    let _ = task_state.save(&tasks_path);
 
     let prs_path = state_dir.join(APP_PRS);
     let mut saved: serde_json::Map<String, Value> = std::fs::read(&prs_path)
@@ -1007,6 +1027,8 @@ pub fn app_json(
     };
     let out = json!({
         "session": session,
+        "environment": environment,
+        "tasks": tasks.iter().map(herdr_sim::tasks::Task::to_json).collect::<Vec<_>>(),
         "changes": changes,
         "branch": branch.as_ref().and_then(shown),
         "prs": urls.iter().filter(|u| Some(*u) != branch.as_ref()).filter_map(shown).collect::<Vec<_>>(),
@@ -1015,6 +1037,23 @@ pub fn app_json(
         write_atomic(&prs_path, &Value::Object(saved));
     }
     out
+}
+
+/// The Session Rails' Environment rows for the directory `cwd`: its name,
+/// its parent with `~` for home, and its checkout's branch and `owner/repo`.
+fn environment(home: &Path, cwd: &str, repo: Option<&crate::Repo>, slug: Option<&str>) -> Value {
+    let path = Path::new(cwd);
+    let parent = path.parent().map(|p| match p.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => p.display().to_string(),
+    });
+    json!({
+        "folder": path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        "parent": parent,
+        "branch": repo.and_then(|r| r.branch.as_deref()),
+        "repo": slug,
+    })
 }
 
 /// Every agent pane Herdr knows, or none when the call fails. Asked over the

@@ -1,22 +1,16 @@
 import { View, div, svg, type AsyncContext, type Color, type Context, type FocusHandle, type KeyEvent } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, panes, focused, terminals, exec, run, layout, theme, props, shared, setShared, nextCommand, window } from "herdr";
-import { repoOf, splitDiff, stateOf, type Change, type Pr, type Prs } from "./links.ts";
+import { agents, panes, focused, terminals, exec, run, theme, props, settings, nextCommand, window } from "herdr";
+import { ago, repoOf, splitDiff, stateOf, type Change, type Pr, type Rails, type Task } from "./links.ts";
 
-// This folder's name, which the old PRs button also put in the shared `workspace.panels`.
-const MOD = "sim-prs";
-// The side panel stack's child this panel takes over: the tab bar's Changes button opens it.
-const PANEL = "changes";
-// The diff a row opened: the tab it opened in, when, and whether its pane has shown yet.
-const DIFF = "sim-prs.diff";
-// A request for the panel to take the keyboard (cmd-shift-c opening it, a diff closing):
-// the keys block can't focus another copy, so it leaves the time here.
-const FOCUS = "sim-prs.focus";
-// How often the shown panel asks again. herdr-sim keeps PR details between runs
+// This folder's name: `pane.split {mod}` opens it, and panes() names its panes with it.
+const MOD = "sim-rails";
+const TITLE = "Session Rails";
+// The width the rails take once open (px at zoom 1), as Claude Code's right rail.
+const WIDTH = 380;
+// How often the open rails ask again. herdr-sim keeps PR details between runs
 // (open ones 30 s, merged and closed 10 min), so most asks cost no GitHub call.
 const POLL = 10000;
-// A diff whose pane hasn't shown by then failed to start: the panel comes back anyway.
-const DIFF_START = 10000;
 // GitHub's own state colours, so they read the same in every theme.
 const STATES: Record<string, { label: string; color: Color }> = {
   OPEN: { label: "Open", color: "#238636" },
@@ -27,62 +21,37 @@ const STATES: Record<string, { label: string; color: Color }> = {
 
 // theme() is typed as plain strings; its values are #rrggbb colours, as gpui-kit wants.
 type Theme = Record<string, Color>;
-interface Node { id?: string; hidden?: boolean; active?: string; content?: { mod?: string }; children?: Node[] }
-interface Target { terminal?: string; pane?: string; cwd?: string | null; branch?: string | null }
-interface Shown { agent: boolean; branch: string | null; data: Prs }
-interface Diff { tab: string | null; at: number; seen: boolean }
-// A row the keys move between: Enter does `open`; `p` and `d` what the row offers.
-interface Item { key: string; open: () => void; pr?: () => void; diff?: () => void }
+interface Target { terminal?: string; pane?: string; tab?: string; cwd?: string | null }
+interface Shown { agent: boolean; data: Rails }
+// A row the keys move between: Enter does `open`; `d` the diff, if the row has one.
+interface Item { key: string; open: () => void; diff?: () => void }
 
-function find(node: Node | null, id: string): Node | null {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
+// This mod's panes in a tab (the focused one by default).
+const ours = (tab = focused()?.tab) => panes().filter((p) => p.mod === MOD && p.tab === tab);
+
+// herdr-sim before --rails-json fails on the flag; one older still prints nothing.
+function parse(stdout: string): Rails {
+  try { return JSON.parse(stdout); } catch { throw new Error("herdr-sim doesn't know --rails-json: update it"); }
 }
 
-// The side panel is open on this panel.
-function showing(): boolean {
-  const root = layout() as Node, panel = find(root, "panel");
-  return Boolean(panel) && !panel.hidden && find(root, "panel-body")?.active === PANEL;
-}
-
-// As one of the side panels beside Files, only the one shown works.
-// Anywhere else (a pane of its own) it always works.
-function hidden(): boolean {
-  const body = find(layout() as Node, "panel-body");
-  return Boolean(body?.children?.some((c) => c.content?.mod === MOD)) && !showing();
-}
-
-// Opens the panel on Changes with the keyboard in it.
-function open() {
-  run("layout.select", { stack: "panel-body", child: PANEL });
-  run("layout.show", { id: "panel" });
-  setShared(FOCUS, Date.now());
-}
-
-// herdr-sim's diff view, in a terminal of its own.
-const isDiff = (t: ReturnType<typeof terminals>[number]) =>
-  [...(t.argv ?? []), ...(t.foreground?.argv ?? [])].includes("--diff-pane");
-
-// herdr-sim before --prs-json fails on the flag; one older still prints nothing.
-function parse(stdout: string): Prs {
-  try { return JSON.parse(stdout); } catch { throw new Error("herdr-sim doesn't know --prs-json: update it"); }
-}
+// The herdr-sim to run: props { bin }, else the one on PATH.
+const bin = (): string => props()?.bin ?? "herdr-sim";
 
 function openUrl(url: string): void {
   if (window()?.platform === "windows") { exec("explorer", [url]).catch((): void => undefined); return; }
   exec("sh", ["-c", 'xdg-open "$1" >/dev/null 2>&1 || open "$1"', "sh", url]).catch((): void => undefined);
 }
 
-// The Changes panel (follows the focused terminal), or, with props { keys: true }, a block
-// that draws nothing but is always shown, so it gets `sim-prs.toggle` and sees a diff close.
-// The work is herdr-sim's (`--prs-json`, `--diff-pane`): this draws what it prints.
+// Session Rails: a pane right of the terminals, as Claude Code's right rail, showing the
+// focused terminal's Environment, Changes and Background tasks. Opening it where it is
+// already open closes it (cmd-shift-a from a terminal splits a new one, which closes both).
+// The work is herdr-sim's (`--rails-json`, `--diff-pane`): this draws what it prints.
 // props { bin } names the binary when it isn't `herdr-sim` on PATH.
-export default class SimPrs extends View {
-  keys: boolean;
+export default class SimRails extends View {
+  closing: boolean;
+  // The tab the rails are in: they show its terminals only.
+  tab: string;
+  width: number | null;
   last: Target;
   shownContext: string | null;
   view: Shown | null;
@@ -92,53 +61,67 @@ export default class SimPrs extends View {
   handle: FocusHandle;
   selected: string | null;
   pendingG: boolean;
-  focusedAt: number;
+  menu: string | null;
+  // The row marked this render (see marked).
+  mark: string | null;
+  showDone: boolean;
 
   init(_props: unknown, cx: AsyncContext) {
-    // init's first argument isn't the block's props: props() is.
-    if (props()?.keys) {
-      this.keys = true;
-      // The old PRs button put this here; left in, the tab bar restores a child that is gone.
-      // Dropping it once left [], and the tab bar restores (and shows buttons for) only what
-      // this lists: it becomes Changes, and an empty list goes so the tab bar's default applies.
-      const panels = shared("workspace.panels") as string[] | undefined;
-      if (panels?.includes(MOD) || panels?.length === 0) {
-        const kept = [...new Set(panels.map((p) => (p === MOD ? PANEL : p)))];
-        setShared("workspace.panels", kept.length ? kept : null);
-      }
-      cx.spawn(async (cx: AsyncContext) => {
-        for (;;) {
-          if ((await nextCommand()) !== "toggle") continue;
-          if (showing()) run("layout.hide", { id: "panel" }); else open();
-          cx.notify();
-        }
+    // The tab's panes don't list this one yet: any listed is an older copy, so this is a toggle off.
+    const tab = focused()?.tab, others = ours(tab);
+    if (others.length) {
+      this.closing = true;
+      for (const p of others) run("pane.close", { pane: p.pane });
+      // This copy shows up in panes() a little later: close it then, and only it
+      // (a copy opened meanwhile stays). Give up after 2 s.
+      const old = new Set(others.map((p) => p.pane)), since = Date.now();
+      const close = cx.timer.every(100, () => {
+        const me = ours(tab).find((p) => !old.has(p.pane));
+        if (me) run("pane.close", { pane: me.pane });
+        if (me || Date.now() - since > 2000) close.cancel();
       });
       return;
     }
+    this.tab = tab;
     this.view = null;
-    // pane.go (cmd-alt-arrows) hands the panel the keyboard with "focus" (mod.json focusable).
+    this.width = null;
     this.handle = cx.focus_handle();
-    this.focusedAt = Date.now();
     cx.spawn(async (cx: AsyncContext) => {
       for (;;) {
         if ((await nextCommand()) === "focus") { this.handle.focus(); cx.notify(); }
       }
     });
+    // Once listed: name the pane, and give it WIDTH in one resize once its first width is known.
+    // run("pane.resize") from a mod does nothing; the CLI does.
+    let named = false;
+    const fit = cx.timer.every(100, () => {
+      const me = ours(tab)[0];
+      if (!me) return;
+      if (!named) { named = true; run("pane.rename", { pane: me.pane, name: TITLE }); }
+      if (!this.width) return;
+      fit.cancel();
+      const px = Math.round(this.width - WIDTH);
+      if (px > 0) exec("herdr-app", ["do", "pane.resize", JSON.stringify({ pane: me.pane, direction: "right", px })]).catch((): void => undefined);
+    });
     this.refresh(cx);
-    cx.timer.every(POLL, (cx: AsyncContext) => { if (!hidden()) this.refresh(cx); });
+    // Only while its tab is the one shown.
+    cx.timer.every(POLL, (cx: AsyncContext) => { if (focused()?.tab === this.tab) this.refresh(cx); });
   }
 
-  // The focused terminal, its pane and folder. A focused mod pane keeps the last.
+  // The terminal focused in the rails' own tab, its pane and folder. Otherwise (the rails
+  // focused, or another tab shown) the last one, or else the tab's first terminal.
   target(): Target {
-    const f = focused(), pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
-    if (f?.terminal) this.last = { terminal: f.terminal, pane: f.pane ?? undefined, cwd: pane?.cwd ?? f.cwd, branch: pane?.branch ?? null };
+    const f = focused();
+    const pane = f?.terminal && f.tab === this.tab ? panes().find((p) => p.pane === f.pane)
+      : this.last ? null : panes().find((p) => p.tab === this.tab && p.terminal);
+    if (pane?.terminal) this.last = { terminal: pane.terminal, pane: pane.pane, tab: pane.tab, cwd: pane.cwd ?? f?.cwd };
     return this.last ?? {};
   }
 
   refresh(cx: Context) {
     if (this.busy) { this.again = true; return; }
     this.busy = true;
-    const target = this.target(), { terminal, cwd, branch } = target, context = JSON.stringify(target);
+    const target = this.target(), { terminal, cwd } = target, context = JSON.stringify(target);
     cx.spawn(async (cx: AsyncContext) => {
       try {
         // A remote terminal (machine/t1) has its transcripts and checkout on that machine: not read.
@@ -148,11 +131,11 @@ export default class SimPrs extends View {
         const title = codex ? terminals().find((t) => t.address === terminal)?.title : null;
         // The claude process; `hc get` run from a mod never returns, terminals() has it.
         const pid = claude ? terminals().find((t) => t.address === terminal)?.foreground?.pid : null;
-        const args = ["--prs-json", ...(title ? ["--codex-title", title] : []), ...(pid ? ["--pid", String(pid)] : []), ...(local && cwd ? ["--cwd", cwd] : [])];
-        const r = await exec(props()?.bin ?? "herdr-sim", args);
+        const args = ["--rails-json", ...(title ? ["--codex-title", title] : []), ...(pid ? ["--pid", String(pid)] : []), ...(local && cwd ? ["--cwd", cwd] : [])];
+        const r = await exec(bin(), args);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `herdr-sim exited ${r.code}`);
         if (JSON.stringify(this.target()) !== context) return;
-        this.view = { agent: claude || codex, branch, data: parse(r.stdout) };
+        this.view = { agent: claude || codex, data: parse(r.stdout) };
         this.error = null;
       } catch (e) { this.error = e instanceof Error ? e.message : String(e); }
       finally {
@@ -162,40 +145,44 @@ export default class SimPrs extends View {
     });
   }
 
-  // The diff takes the panel's room, right of the terminal, as in the terminal Herdr;
-  // leaving it brings the panel back (watchDiff).
-  openDiff(source: string) {
+  // A terminal right of the session's: herdr-sim's diff view, or a task's log.
+  split(argv: string[]) {
     const pane = this.last?.pane;
-    setShared(DIFF, { tab: panes().find((p) => p.pane === pane)?.tab ?? null, at: Date.now(), seen: false } satisfies Diff);
-    run("layout.hide", { id: "panel" });
-    run("pane.split", {
-      direction: "right", ...(pane ? { pane } : {}),
-      argv: ["env", `HERDR_SIM_DIFF_SOURCE=${source}`, props()?.bin ?? "herdr-sim", "--diff-pane"],
-    });
+    run("pane.split", { direction: "right", ...(pane ? { pane } : {}), argv });
   }
 
-  // On the keys block: once the diff's pane has shown and gone again, open the panel.
-  watchDiff() {
-    const d = shared(DIFF) as Diff | null;
-    if (!d) return;
-    const shown = terminals().some((t) => isDiff(t) && panes().some((p) => p.terminal === t.address && (!d.tab || p.tab === d.tab)));
-    if (shown && !d.seen) setShared(DIFF, { ...d, seen: true });
-    else if (!shown && (d.seen || Date.now() - d.at > DIFF_START)) { setShared(DIFF, null); open(); }
+  openDiff(source: string) {
+    this.split(["env", `HERDR_SIM_DIFF_SOURCE=${source}`, bin(), "--diff-pane"]);
+  }
+
+  openLog(task: Task) {
+    if (task.output) this.split(["tail", "-n", "+1", "-f", task.output]);
+  }
+
+  // The session's tasks, newest first: running ones, and the finished ones folded under one row.
+  tasks(): { running: Task[]; done: Task[] } {
+    const all = [...(this.view?.data.tasks ?? [])].reverse();
+    return { running: all.filter((t) => !t.status), done: all.filter((t) => t.status) };
   }
 
   // The rows in the order they're drawn, for the keys.
   items(): Item[] {
     const d = this.view?.data;
     if (!d) return [];
-    const pr = (p: Pr): Item => ({ key: p.url, open: () => openUrl(p.url), pr: () => openUrl(p.url), diff: () => this.openDiff(`pr:${p.url}`) });
+    const pr = (p: Pr): Item => ({ key: p.url, open: () => openUrl(p.url), diff: () => this.openDiff(`pr:${p.url}`) });
+    const task = (t: Task): Item => ({ key: `task-${t.id}`, open: () => this.openLog(t) });
+    const { running, done } = this.tasks();
     return [
       ...d.changes.map((c): Item => ({ key: c.top, open: () => this.openDiff(`checkout:${c.top}`), diff: () => this.openDiff(`checkout:${c.top}`) })),
       ...(d.branch ? [pr(d.branch)] : []),
       ...d.prs.map(pr),
+      ...running.map(task),
+      ...(done.length ? [{ key: "done", open: () => { this.showDone = !this.showDone; } }] : []),
+      ...(this.showDone ? done.map(task) : []),
     ];
   }
 
-  // Herdr-sim's Changes keys: j/k, gg/G, Enter, p, d; Escape back to the terminal.
+  // j/k, gg/G, Enter, d; Escape back to the terminal; q closes the rails.
   key(e: KeyEvent, cx: Context) {
     const items = this.items(), at = Math.max(0, items.findIndex((i) => i.key === this.selected));
     const select = (i: number) => { this.selected = items[Math.min(Math.max(i, 0), items.length - 1)]?.key ?? null; };
@@ -207,8 +194,8 @@ export default class SimPrs extends View {
       case "g": if (g) select(0); else this.pendingG = true; break;
       case "shift-g": select(items.length - 1); break;
       case "enter": items[at]?.open(); break;
-      case "p": items[at]?.pr?.(); break;
       case "d": items[at]?.diff?.(); break;
+      case "q": run("pane.close", {}); break;
       case "escape": run("pane.go", { direction: "left" }); break;
       default: return;
     }
@@ -216,8 +203,27 @@ export default class SimPrs extends View {
     cx.notify();
   }
 
-  heading(label: string, t: Theme) {
-    return div().flex_none().px(10).pt(10).pb(4).text_size(11).font_semibold().text_color(t.dim).child(label);
+  // A section's title: the first one at the top, each later one under a rule, as Claude Code's rail.
+  heading(label: string, t: Theme, first = false) {
+    return v_flex().flex_none()
+      .when(!first, (e) => e.child(div().mx(10).mt(10).h(1).bg(t.border)))
+      .child(div().px(10).pt(first ? 8 : 14).pb(6).text_size(14).font_semibold().text_color(t.foreground).child(label));
+  }
+
+  empty(text: string, t: Theme) {
+    return div().px(10).py(6).text_size(12).text_color(t.dim).child(text);
+  }
+
+  // An Environment row: one of Herdr's shipped line icons (a linked mod can't draw its own),
+  // the value, and a dim note after it.
+  // Hovered, the row lights up and a tooltip names what it is, with the whole value.
+  fact(icon: string, label: string, value: string, t: Theme, note?: string) {
+    return h_flex().id(`fact-${icon}`).flex_none().px(10).py(5).gap(10).items_center().rounded(7)
+      .hover((s) => s.bg(t.hover)).tooltip(`${label}: ${note ? `${value} · ${note}` : value}`)
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).flex_none().size(15).text_color(t.muted))
+      .child(h_flex().flex_1().min_w(0).gap(6).items_center()
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(value))
+        .when(Boolean(note), (e) => e.child(div().flex_none().text_color(t.dim).child(`· ${note}`))));
   }
 
   change(c: Change, t: Theme) {
@@ -233,65 +239,95 @@ export default class SimPrs extends View {
       .when(Boolean(removed), (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(removed.replace("-", "−"))));
   }
 
+  // A PR: its state's dot and title, then `repo #N +a −d`, and a ⋯ menu (Diff, Open in browser).
   row(p: Pr, t: Theme) {
     const state = STATES[stateOf(p)] ?? { label: p.state, color: t.dim };
-    return v_flex().id(`pr-${p.url}`).flex_none().px(10).py(7).gap(4).rounded(7).cursor_pointer()
+    const name = repoOf(p.url).split("/")[1] ?? "";
+    const open = this.menu === p.url;
+    const action = (id: string, label: string, act: () => void) =>
+      div().id(`${id}-${p.url}`).px(8).py(4).rounded(5).text_size(12).text_color(t.foreground).cursor_pointer()
+        .hover((s) => s.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); this.menu = null; act(); cx.notify(); }).child(label);
+    return v_flex().id(`pr-${p.url}`).flex_none().px(10).py(7).gap(3).rounded(7).cursor_pointer()
       .when(this.marked(p.url), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click(() => openUrl(p.url))
-      .child(h_flex().gap(8).items_start()
-        .child(div().flex_none().h(18).px(7).flex().items_center().rounded(9).bg(state.color)
-          .text_size(10).font_semibold().text_color("#ffffff").child(state.label))
-        .child(div().flex_1().min_w(0).text_color(t.foreground).child(p.title)))
-      .child(h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
-        .child(div().min_w(0).truncate().child(`${repoOf(p.url)}#${p.number}`))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().size(8).rounded(4).bg(state.color))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(p.title))
+        .child(div().id(`menu-${p.url}`).flex_none().px(6).rounded(5).text_color(t.muted)
+          .hover((s) => s.bg(t.raised).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.menu = open ? null : p.url; cx.notify(); })
+          .child("⋯")))
+      .child(h_flex().pl(16).gap(6).items_center().text_size(11).text_color(t.dim)
+        .child(div().min_w(0).truncate().child(`${name} #${p.number}`))
         .child(div().flex_none().text_color(t.ansi2).child(`+${p.additions}`))
         .child(div().flex_none().text_color(t.ansi1).child(`−${p.deletions}`))
-        .when(p.approved, (e) => e.child(div().flex_none().text_color(t.ansi2).child("✓ Approved")))
-        .child(div().flex_1())
-        .child(div().id(`diff-${p.url}`).flex_none().px(6).rounded(5).text_color(t.muted)
-          .hover((s) => s.bg(t.raised).text_color(t.foreground))
-          .on_click((_e, cx) => { cx.stop_propagation(); this.openDiff(`pr:${p.url}`); })
-          .child("Diff")));
+        .when(p.approved, (e) => e.child(div().flex_none().text_color(t.ansi2).child("✓"))))
+      .when(open, (e) => e.child(h_flex().pl(12).gap(2)
+        .child(action("diff", "Diff", () => this.openDiff(`pr:${p.url}`)))
+        .child(action("browser", "Open in browser", () => openUrl(p.url)))));
   }
 
-  // The selected row shows while the panel has the keyboard (the first row until one is chosen).
+  // A task: whether it runs, what kind, its title, and how long ago it started.
+  // A Claude Code command opens its log; an agent only shows.
+  task(task: Task, t: Theme, now: number) {
+    const log = task.kind === "bash" && Boolean(task.output), failed = Boolean(task.status) && task.status !== "completed";
+    const icon = !task.status
+      ? svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)
+      : div().text_size(11).text_color(failed ? t.ansi1 : t.dim).child(failed ? "✕" : "✓");
+    return h_flex().id(`task-${task.id}`).flex_none().px(10).py(6).gap(8).items_center().rounded(7)
+      .when(this.marked(`task-${task.id}`), (e) => e.bg(t.selected))
+      .when(log, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.openLog(task)))
+      .child(div().flex_none().w(12).flex().justify_center().child(icon))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(task.kind === "bash" ? "$" : "◆"))
+      .child(div().flex_1().min_w(0).truncate().text_color(task.status ? t.dim : t.foreground).child(task.title))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(task.started, now)));
+  }
+
+  // The selected row shows while the rails have the keyboard (the first row until one is chosen).
   marked(key: string): boolean {
-    if (!this.handle?.is_focused()) return false;
-    return key === (this.selected ?? this.items()[0]?.key);
+    return key === this.mark;
   }
 
   render(cx: Context) {
-    if (this.keys) { this.watchDiff(); return div(); }
+    if (this.closing) return div();
     const t = theme() as Theme;
-    const asked = (shared(FOCUS) as number | undefined) ?? 0;
-    // Not from render: the keyboard moves in a task, once this frame is drawn.
-    if (asked > this.focusedAt && showing()) { this.focusedAt = asked; cx.spawn(async () => { this.handle.focus(); }); }
-    // Ask again when the panel comes back into view or the focused terminal changes.
-    const context = hidden() ? null : JSON.stringify(this.target());
-    if (context && context !== this.shownContext) this.refresh(cx);
+    // Ask again when the focused terminal changes.
+    const context = JSON.stringify(this.target());
+    if (context !== this.shownContext) this.refresh(cx);
     this.shownContext = context;
+    this.mark = this.handle.is_focused() ? this.selected ?? this.items()[0]?.key ?? null : null;
 
-    const v = this.view, empty = (text: string) => div().px(16).py(14).text_size(12).text_center().text_color(t.dim).child(text);
-    return v_flex().id(MOD).size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1()
-      .border_color(this.handle.is_focused() ? t.accent : t.border).text_color(t.foreground).text_size(13)
+    const v = this.view, d = v?.data, env = d?.environment, now = Date.now() / 1000;
+    const { running, done } = this.tasks();
+    const prs = d ? [...(d.branch ? [d.branch] : []), ...d.prs] : [];
+    return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().bg(t.background)
+      .border_l(1).border_color(this.handle.is_focused() ? t.accent : t.border).text_color(t.foreground).text_size(13)
+      .on_size_change((size) => { if (!this.width && size.width > 0) this.width = size.width / Number(settings()?.zoom ?? 1); })
+      // The pane's own header names it (pane.rename): no title row of its own.
       .track_focus(this.handle).on_key_down((e: KeyEvent, cx: Context) => this.key(e, cx))
-      .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child("Changes"))
-        .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).text_right().truncate().child(v?.branch ?? ""))
-        .child(div().size(12).flex_none().when(this.busy, (e) => e.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))))
-      .child(v_flex().id("changes-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
+      .child(v_flex().id("rails").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
         .when(Boolean(this.error), (e) => e.child(div().px(10).py(4).text_size(11).text_color(t.ansi1).child(this.error)))
-        .when(!v, (e) => e.child(empty("Looking at the focused terminal…")))
+        .when(!v, (e) => e.child(this.empty("Looking at the focused terminal…", t)))
         .when(Boolean(v), (e) => e
-          .child(this.heading("Uncommitted", t))
-          .when(v.data.changes.length > 0, (e) => e.children(v.data.changes.map((c) => this.change(c, t))))
-          .when(!v.data.changes.length, (e) => e.child(empty("No uncommitted changes")))
-          .child(this.heading("This branch", t))
-          .child(v.data.branch ? this.row(v.data.branch, t) : empty(v.branch ? "No PR for this branch" : "Not on a git branch"))
-          .child(this.heading("This session", t))
-          .when(v.data.prs.length > 0, (e) => e.children(v.data.prs.map((p) => this.row(p, t))))
-          .when(!v.data.prs.length, (e) => e.child(empty(
-            !v.agent ? "Focus a Claude Code or Codex terminal to see the PRs its session touched"
-              : !v.data.session ? "No unique session found for this terminal"
-              : v.data.branch ? "No other PRs in this session" : "This session hasn't touched a PR yet")))));
+          .child(this.heading("Environment", t, true))
+          .when(Boolean(env), (e) => e
+            .child(this.fact("folder", "Folder", env.folder ?? "", t, env.parent))
+            .when(Boolean(env.branch), (e) => e.child(this.fact("git-branch", "Branch", env.branch, t)))
+            .when(Boolean(env.repo), (e) => e.child(this.fact("archive", "Repository", env.repo, t))))
+          .when(!env, (e) => e.child(this.empty("No local folder", t)))
+          .child(this.heading("Changes", t))
+          .children(d.changes.map((c) => this.change(c, t)))
+          .children(prs.map((p) => this.row(p, t)))
+          .when(!d.changes.length && !prs.length, (e) => e.child(this.empty("No changes or PRs", t)))
+          .child(this.heading("Background tasks", t))
+          .children(running.map((task) => this.task(task, t, now)))
+          .when(done.length > 0, (e) => e.child(h_flex().id("done").flex_none().px(10).py(6).gap(8).items_center().rounded(7).cursor_pointer()
+            .when(this.marked("done"), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => { this.showDone = !this.showDone; cx.notify(); })
+            .child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(this.showDone ? "▾" : "▸"))
+            .child(div().text_size(12).text_color(t.dim).child(`${done.length} finished`))))
+          .when(this.showDone, (e) => e.children(done.map((task) => this.task(task, t, now))))
+          .when(!running.length && !done.length, (e) => e.child(this.empty(
+            !v.agent ? "Focus a Claude Code or Codex terminal to see its tasks"
+              : !d.session ? "No unique session found for this terminal" : "No background tasks", t)))));
   }
 }
