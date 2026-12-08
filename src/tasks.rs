@@ -8,7 +8,8 @@
 //!
 //! Codex: subagents (`SubAgentActivity` started and completed) and commands
 //! that outlived their first wait (an `exec` output with a `session_id`, ended
-//! by the `CommandExecution` of that process). Both show as subagents.
+//! by the `CommandExecution` of that process, or by its command session
+//! leaving `world_state` when it is interrupted). Both show as subagents.
 //!
 //! Transcripts grow to tens of MB, so each file is read once: the offset and
 //! the tasks found so far are kept in a state file between runs.
@@ -249,6 +250,19 @@ fn claude_line(scan: &mut Scan, line: &str) {
         }
         return;
     }
+    // A task stopped with TaskStop: no notification follows, only this result.
+    // Anything else quoting the phrase (a prompt, a command) goes on below.
+    if line.contains("Successfully stopped task")
+        && let Some(v) = parse(line)
+        && v["type"] == "user"
+        && v["toolUseResult"]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Successfully stopped task"))
+        && let Some(id) = v["toolUseResult"]["task_id"].as_str()
+    {
+        scan.finish(id, "killed");
+        return;
+    }
     let started =
         line.contains(r#""run_in_background":true"#) && line.contains(r#""type":"assistant""#);
     // A result for a call started in the background, or an agent that went there on its own.
@@ -367,7 +381,12 @@ fn output_file(project: &Path, session_id: &str, id: &str) -> Option<String> {
 
 fn codex_line(scan: &mut Scan, line: &str) {
     // A started command's output names its call; nothing else here needs parsing.
-    let relevant = ["SubAgentActivity", "exec_command", "CommandExecution"];
+    let relevant = [
+        "SubAgentActivity",
+        "exec_command",
+        "CommandExecution",
+        "command_sessions",
+    ];
     if !relevant.iter().any(|k| line.contains(k))
         && !scan
             .commands
@@ -378,6 +397,27 @@ fn codex_line(scan: &mut Scan, line: &str) {
     }
     let Some(v) = parse(line) else { return };
     let p = &v["payload"];
+    // A command session dropped (`null`) or no longer running: interrupted or
+    // stopped, its process ended without a CommandExecution.
+    if v["type"] == "world_state" {
+        let sessions = p["state"]["command_sessions"]["sessions"].as_object();
+        for (process, session) in sessions.into_iter().flatten() {
+            let id = format!("process:{process}");
+            let ended = match session {
+                Value::Null => "killed",
+                s if s["status"] != "Running" => "completed",
+                _ => continue,
+            };
+            if let Some(task) = scan
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == id && t.status.is_none())
+            {
+                task.status = Some(ended.into());
+            }
+        }
+        return;
+    }
     let at = message_time(line).unwrap_or(0);
     match p["type"].as_str() {
         // A command: through code mode's `exec` script, or `exec_command` called directly.
@@ -530,6 +570,44 @@ mod tests {
     }
 
     #[test]
+    fn claude_task_stopped_with_task_stop_ends() {
+        let tasks = feed(
+            &[
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"python3 -m http.server","run_in_background":true}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1"}]},"toolUseResult":{"backgroundTaskId":"bb1"}}"#,
+                // The request log quotes it too: only the user record counts.
+                r#"{"type":"api-request-blob","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2"}]},"toolUseResult":{"message":"Successfully stopped task: bb1","task_id":"bb1"}}"#,
+            ],
+            claude_line,
+        );
+        assert_eq!(tasks[0].status, None);
+
+        let mut scan = Scan {
+            tasks,
+            ..Scan::default()
+        };
+        claude_line(
+            &mut scan,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2"}]},"toolUseResult":{"message":"Successfully stopped task: bb1 (python3 -m http.server)","task_id":"bb1","task_type":"local_bash"}}"#,
+        );
+        assert_eq!(scan.tasks[0].status.as_deref(), Some("killed"));
+    }
+
+    #[test]
+    fn claude_task_quoting_the_stop_phrase_still_starts() {
+        let tasks = feed(
+            &[
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"rg 'Successfully stopped task' ~/.claude","run_in_background":true}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1"}]},"toolUseResult":{"backgroundTaskId":"bb1"}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_9"}]},"toolUseResult":{"status":"async_launched","agentId":"a01","description":"review","prompt":"Successfully stopped task"}}"#,
+            ],
+            claude_line,
+        );
+        let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["bb1", "a01"]);
+    }
+
+    #[test]
     fn claude_async_agent_without_flag_is_a_task() {
         let tasks = feed(
             &[
@@ -576,6 +654,29 @@ mod tests {
             r#"{"timestamp":"2026-12-08T00:24:11.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","process_id":"87583","status":"completed"}}}"#,
         );
         assert_eq!(scan.tasks[0].status.as_deref(), Some("completed"));
+    }
+
+    #[test]
+    fn codex_command_dropped_from_command_sessions_ends() {
+        let tasks = feed(
+            &[
+                r#"{"timestamp":"2026-12-08T00:23:45.000Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"text(await tools.exec_command({cmd:\"sleep 25\",yield_time_ms:1000}));"}}"#,
+                r#"{"timestamp":"2026-12-08T00:23:49.576Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":[{"type":"input_text","text":"{\"session_id\":87583,\"output\":\"\"}"}]}}"#,
+                r#"{"timestamp":"2026-12-08T00:23:49.576Z","type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"87583":{"session_id":87583,"status":"Running","in_use":false}},"omitted":0,"polling_unavailable":false}}}}"#,
+            ],
+            codex_line,
+        );
+        assert_eq!(tasks[0].status, None);
+        let mut scan = Scan {
+            tasks,
+            ..Scan::default()
+        };
+        // Interrupted: the session is gone, and no CommandExecution follows.
+        codex_line(
+            &mut scan,
+            r#"{"timestamp":"2026-12-08T00:23:51.599Z","type":"world_state","payload":{"full":false,"state":{"command_sessions":{"sessions":{"87583":null}}}}}"#,
+        );
+        assert_eq!(scan.tasks[0].status.as_deref(), Some("killed"));
     }
 
     #[test]
