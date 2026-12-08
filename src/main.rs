@@ -976,16 +976,26 @@ fn git_repo(cwd: &str) -> Option<Repo> {
         ])
         .output()
         .ok()?;
-    if !out.status.success() {
-        return None;
-    }
     let text = String::from_utf8(out.stdout).ok()?;
     let mut lines = text.lines();
-    let (top, common, branch) = (lines.next()?, lines.next()?, lines.next()?);
+    let (top, common) = (lines.next()?, lines.next()?);
+    let branch = if out.status.success() {
+        lines.next().filter(|b| *b != "HEAD").map(String::from)
+    } else {
+        // Before the first commit HEAD names no commit, so the call fails after
+        // printing the checkout: its branch is still HEAD's symbolic name.
+        Command::new("git")
+            .args(["-C", cwd, "symbolic-ref", "--short", "-q", "HEAD"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty())
+    };
     Some(Repo {
         top: top.to_string(),
         project: project_name(top, common),
-        branch: (branch != "HEAD").then(|| branch.to_string()),
+        branch,
         // The main checkout keeps the repository in its own `.git`.
         worktree: Path::new(common) != Path::new(top).join(".git"),
     })
@@ -1216,5 +1226,21 @@ mod tests {
         assert_eq!(nested, "\u{200b}  └─ wt\u{2800}");
         // Too long: cut, so the PR still shows.
         assert_eq!(pad_before_pr("한국어 이름", 10, "\u{f407}"), "한국…");
+    }
+
+    #[test]
+    fn git_repo_names_the_branch_before_the_first_commit() {
+        let dir = env::temp_dir().join(format!("herdr-sim-unborn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        let ok = Command::new("git")
+            .args(["-C", path, "init", "-q", "-b", "trunk"])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let repo = git_repo(path).expect("an unborn checkout is still a checkout");
+        assert_eq!(repo.branch.as_deref(), Some("trunk"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

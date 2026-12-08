@@ -22,7 +22,8 @@ const STATES: Record<string, { label: string; color: Color }> = {
 // theme() is typed as plain strings; its values are #rrggbb colours, as gpui-kit wants.
 type Theme = Record<string, Color>;
 interface Target { terminal?: string; pane?: string; tab?: string; cwd?: string | null }
-interface Shown { agent: boolean; data: Rails }
+// What herdr-sim printed, and for which target (`context`).
+interface Shown { agent: boolean; data: Rails; context: string }
 // A row the keys move between: Enter does `open`; `d` the diff, if the row has one.
 interface Item { key: string; open: () => void; diff?: () => void }
 
@@ -55,6 +56,8 @@ export default class SimRails extends View {
   last: Target;
   shownContext: string | null;
   view: Shown | null;
+  // view, while it is the current target's (see render).
+  current: Shown | null;
   error: string | null;
   busy: boolean;
   again: boolean;
@@ -111,6 +114,8 @@ export default class SimRails extends View {
   // The terminal focused in the rails' own tab, its pane and folder. Otherwise (the rails
   // focused, or another tab shown) the last one, or else the tab's first terminal.
   target(): Target {
+    // A closed terminal is not followed any more.
+    if (this.last && !panes().some((p) => p.pane === this.last.pane && p.terminal === this.last.terminal)) this.last = null;
     const f = focused();
     const pane = f?.terminal && f.tab === this.tab ? panes().find((p) => p.pane === f.pane)
       : this.last ? null : panes().find((p) => p.tab === this.tab && p.terminal);
@@ -135,7 +140,7 @@ export default class SimRails extends View {
         const r = await exec(bin(), args);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `herdr-sim exited ${r.code}`);
         if (JSON.stringify(this.target()) !== context) return;
-        this.view = { agent: claude || codex, data: parse(r.stdout) };
+        this.view = { agent: claude || codex, data: parse(r.stdout), context };
         this.error = null;
       } catch (e) { this.error = e instanceof Error ? e.message : String(e); }
       finally {
@@ -161,13 +166,13 @@ export default class SimRails extends View {
 
   // The session's tasks, newest first: running ones, and the finished ones folded under one row.
   tasks(): { running: Task[]; done: Task[] } {
-    const all = [...(this.view?.data.tasks ?? [])].reverse();
+    const all = [...(this.current?.data.tasks ?? [])].reverse();
     return { running: all.filter((t) => !t.status), done: all.filter((t) => t.status) };
   }
 
   // The rows in the order they're drawn, for the keys.
   items(): Item[] {
-    const d = this.view?.data;
+    const d = this.current?.data;
     if (!d) return [];
     const pr = (p: Pr): Item => ({ key: p.url, open: () => openUrl(p.url), diff: () => this.openDiff(`pr:${p.url}`) });
     const task = (t: Task): Item => ({ key: `task-${t.id}`, open: () => this.openLog(t) });
@@ -177,14 +182,25 @@ export default class SimRails extends View {
       ...(d.branch ? [pr(d.branch)] : []),
       ...d.prs.map(pr),
       ...running.map(task),
-      ...(done.length ? [{ key: "done", open: () => { this.showDone = !this.showDone; } }] : []),
+      ...(done.length ? [{ key: "done", open: () => this.toggleDone() }] : []),
       ...(this.showDone ? done.map(task) : []),
     ];
   }
 
+  // Folds or unfolds the finished tasks; a selection inside them moves to their row.
+  toggleDone() {
+    if (this.showDone && this.selected?.startsWith("task-") && this.tasks().done.some((t) => `task-${t.id}` === this.selected)) this.selected = "done";
+    this.showDone = !this.showDone;
+  }
+
+  // The selected row among those shown: the chosen one, or the first. Highlight and keys both use it.
+  chosen(items: Item[]): string | null {
+    return items.some((i) => i.key === this.selected) ? this.selected : items[0]?.key ?? null;
+  }
+
   // j/k, gg/G, Enter, d; Escape back to the terminal; q closes the rails.
   key(e: KeyEvent, cx: Context) {
-    const items = this.items(), at = Math.max(0, items.findIndex((i) => i.key === this.selected));
+    const items = this.items(), chosen = this.chosen(items), at = Math.max(0, items.findIndex((i) => i.key === chosen));
     const select = (i: number) => { this.selected = items[Math.min(Math.max(i, 0), items.length - 1)]?.key ?? null; };
     const g = this.pendingG;
     this.pendingG = false;
@@ -294,9 +310,11 @@ export default class SimRails extends View {
     const context = JSON.stringify(this.target());
     if (context !== this.shownContext) this.refresh(cx);
     this.shownContext = context;
-    this.mark = this.handle.is_focused() ? this.selected ?? this.items()[0]?.key ?? null : null;
+    // Rows show only for the target they were looked up for: another terminal's never linger.
+    this.current = this.view?.context === context ? this.view : null;
+    this.mark = this.handle.is_focused() ? this.chosen(this.items()) : null;
 
-    const v = this.view, d = v?.data, env = d?.environment, now = Date.now() / 1000;
+    const v = this.current, d = v?.data, env = d?.environment, now = Date.now() / 1000;
     const { running, done } = this.tasks();
     const prs = d ? [...(d.branch ? [d.branch] : []), ...d.prs] : [];
     return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().bg(t.background)
@@ -322,7 +340,7 @@ export default class SimRails extends View {
           .children(running.map((task) => this.task(task, t, now)))
           .when(done.length > 0, (e) => e.child(h_flex().id("done").flex_none().px(10).py(6).gap(8).items_center().rounded(7).cursor_pointer()
             .when(this.marked("done"), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { this.showDone = !this.showDone; cx.notify(); })
+            .on_click((_e, cx) => { this.toggleDone(); cx.notify(); })
             .child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(this.showDone ? "▾" : "▸"))
             .child(div().text_size(12).text_color(t.dim).child(`${done.length} finished`))))
           .when(this.showDone, (e) => e.children(done.map((task) => this.task(task, t, now))))

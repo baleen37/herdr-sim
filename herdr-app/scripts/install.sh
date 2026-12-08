@@ -36,7 +36,8 @@ if [ -f "$layout" ] && grep -q '"cloned_from"' "$layout"; then
 fi
 
 # keys.json: add the mod's keys, never replacing one the person bound. Keys an
-# earlier install bound (the herdr-sim layout's, sim-prs and the gone mods') are removed.
+# earlier install bound to sim-prs or the gone mods are removed; anything else
+# in those sections is the person's and stays.
 python3 - "$src/keys.json" "$app/keys.json" <<'PY'
 import json, sys
 ours, path = json.load(open(sys.argv[1])), sys.argv[2]
@@ -49,7 +50,7 @@ stale = lambda a: (isinstance(a, str) and a.startswith(gone)) or (isinstance(a, 
 changed = []
 for section in [s for s in keys if s in ("global", "layout:herdr-sim", "mod:sim-prs")]:
     for key, action in list(keys[section].items()):
-        if section != "global" or stale(action):
+        if stale(action):
             del keys[section][key]
             changed.append(f"removed {section} {key}")
     if not keys[section]:

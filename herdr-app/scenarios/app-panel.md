@@ -15,7 +15,7 @@ herdr-sim. The data itself is `cli-rails-json.md`'s.
   `herdr-app do space.new --folder $W` (below), and note the space you came from.
 - A worktree of this repo on `fix/sidebar-session-state` (PR #61, merged) at
   `$W`, with one uncommitted edit (`echo x >> $W/README.md`), and a Claude Code
-  session in it that has started `sleep 120` with `run_in_background`.
+  session in it.
 
 ## Steps
 1. With the Claude terminal focused, press `cmd-shift-a`; wait 2 s; shot.
@@ -23,8 +23,11 @@ herdr-sim. The data itself is `cli-rails-json.md`'s.
    it (`cmd-alt-→`) and press `cmd-shift-a`.
 3. Open it; click the `± herdr-sim` row; shot; `q` in the diff.
 4. Click #61's `⋯`, then Diff; shot; `q`. Click #61's title.
-5. Click the `sleep 120` task row; shot. Wait until it finishes; shot.
-6. Move `~/.local/bin/herdr-sim` aside, wait 12 s, shot; restore it.
+5. Ask the Claude session to run `sleep 60` with `run_in_background`; wait 12 s;
+   click its task row; shot. Wait 60 s more, then 12 s for the next look; shot.
+6. Open the rails with a herdr-sim that isn't there:
+   `herdr-app do pane.split '{"direction":"right","mod":"sim-rails","props":{"bin":"/nonexistent/herdr-sim"}}'`;
+   wait 2 s; shot; close it.
 
 ## Expected
 1. A pane titled "Session Rails" right of the terminal, about 380px wide
@@ -36,10 +39,10 @@ herdr-sim. The data itself is `cli-rails-json.md`'s.
 4. The PR's diff opens the same way; the title opens github.com/…/pull/61.
 5. A split with `tail -f` of the task's output. After it finishes the row
    moves under "1 finished" (or more), `✓`.
-6. A red row naming the problem; it clears once the link is back.
+6. A red row naming the missing program, and no rows.
 
 ## Cleanup
-Restore `~/.local/bin/herdr-sim`, close the test space, remove the worktree
+Close the test space, remove the worktree
 and its branch, go back to the noted space.
 
 ## Sharp edges

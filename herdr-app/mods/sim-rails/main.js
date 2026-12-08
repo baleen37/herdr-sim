@@ -50,6 +50,8 @@ export default class SimRails extends View {
     last;
     shownContext;
     view;
+    // view, while it is the current target's (see render).
+    current;
     error;
     busy;
     again;
@@ -117,6 +119,9 @@ export default class SimRails extends View {
     // The terminal focused in the rails' own tab, its pane and folder. Otherwise (the rails
     // focused, or another tab shown) the last one, or else the tab's first terminal.
     target() {
+        // A closed terminal is not followed any more.
+        if (this.last && !panes().some((p) => p.pane === this.last.pane && p.terminal === this.last.terminal))
+            this.last = null;
         const f = focused();
         const pane = f?.terminal && f.tab === this.tab ? panes().find((p) => p.pane === f.pane)
             : this.last ? null : panes().find((p) => p.tab === this.tab && p.terminal);
@@ -146,7 +151,7 @@ export default class SimRails extends View {
                     throw new Error((r.stderr || r.stdout).trim() || `herdr-sim exited ${r.code}`);
                 if (JSON.stringify(this.target()) !== context)
                     return;
-                this.view = { agent: claude || codex, data: parse(r.stdout) };
+                this.view = { agent: claude || codex, data: parse(r.stdout), context };
                 this.error = null;
             }
             catch (e) {
@@ -176,12 +181,12 @@ export default class SimRails extends View {
     }
     // The session's tasks, newest first: running ones, and the finished ones folded under one row.
     tasks() {
-        const all = [...(this.view?.data.tasks ?? [])].reverse();
+        const all = [...(this.current?.data.tasks ?? [])].reverse();
         return { running: all.filter((t) => !t.status), done: all.filter((t) => t.status) };
     }
     // The rows in the order they're drawn, for the keys.
     items() {
-        const d = this.view?.data;
+        const d = this.current?.data;
         if (!d)
             return [];
         const pr = (p) => ({ key: p.url, open: () => openUrl(p.url), diff: () => this.openDiff(`pr:${p.url}`) });
@@ -192,13 +197,23 @@ export default class SimRails extends View {
             ...(d.branch ? [pr(d.branch)] : []),
             ...d.prs.map(pr),
             ...running.map(task),
-            ...(done.length ? [{ key: "done", open: () => { this.showDone = !this.showDone; } }] : []),
+            ...(done.length ? [{ key: "done", open: () => this.toggleDone() }] : []),
             ...(this.showDone ? done.map(task) : []),
         ];
     }
+    // Folds or unfolds the finished tasks; a selection inside them moves to their row.
+    toggleDone() {
+        if (this.showDone && this.selected?.startsWith("task-") && this.tasks().done.some((t) => `task-${t.id}` === this.selected))
+            this.selected = "done";
+        this.showDone = !this.showDone;
+    }
+    // The selected row among those shown: the chosen one, or the first. Highlight and keys both use it.
+    chosen(items) {
+        return items.some((i) => i.key === this.selected) ? this.selected : items[0]?.key ?? null;
+    }
     // j/k, gg/G, Enter, d; Escape back to the terminal; q closes the rails.
     key(e, cx) {
-        const items = this.items(), at = Math.max(0, items.findIndex((i) => i.key === this.selected));
+        const items = this.items(), chosen = this.chosen(items), at = Math.max(0, items.findIndex((i) => i.key === chosen));
         const select = (i) => { this.selected = items[Math.min(Math.max(i, 0), items.length - 1)]?.key ?? null; };
         const g = this.pendingG;
         this.pendingG = false;
@@ -322,8 +337,10 @@ export default class SimRails extends View {
         if (context !== this.shownContext)
             this.refresh(cx);
         this.shownContext = context;
-        this.mark = this.handle.is_focused() ? this.selected ?? this.items()[0]?.key ?? null : null;
-        const v = this.view, d = v?.data, env = d?.environment, now = Date.now() / 1000;
+        // Rows show only for the target they were looked up for: another terminal's never linger.
+        this.current = this.view?.context === context ? this.view : null;
+        this.mark = this.handle.is_focused() ? this.chosen(this.items()) : null;
+        const v = this.current, d = v?.data, env = d?.environment, now = Date.now() / 1000;
         const { running, done } = this.tasks();
         const prs = d ? [...(d.branch ? [d.branch] : []), ...d.prs] : [];
         return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().bg(t.background)
@@ -350,7 +367,7 @@ export default class SimRails extends View {
             .children(running.map((task) => this.task(task, t, now)))
             .when(done.length > 0, (e) => e.child(h_flex().id("done").flex_none().px(10).py(6).gap(8).items_center().rounded(7).cursor_pointer()
             .when(this.marked("done"), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { this.showDone = !this.showDone; cx.notify(); })
+            .on_click((_e, cx) => { this.toggleDone(); cx.notify(); })
             .child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(this.showDone ? "▾" : "▸"))
             .child(div().text_size(12).text_color(t.dim).child(`${done.length} finished`))))
             .when(this.showDone, (e) => e.children(done.map((task) => this.task(task, t, now))))
