@@ -1954,29 +1954,33 @@ fn worktree_branch(top: &str) -> Option<String> {
 /// One `git status` walks the checkout once (the walk for untracked files is
 /// nearly all the cost in a large one); a clean checkout stops there.
 fn local_diff(top: &str) -> Option<String> {
-    let status = git_in(
-        top,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-        ],
-    )?;
-    let (mut new, mut tracked, mut entries) = (0, false, status.split('\0'));
+    use std::os::unix::ffi::OsStrExt;
+    // Raw bytes, not `git_in`: a file name need not be UTF-8.
+    let out = Command::new("git")
+        .args(["-C", top, "--no-optional-locks", "status"])
+        .args(["--porcelain=v1", "-z", "--untracked-files=all"])
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    let (mut new, mut tracked) = (0, false);
+    let mut entries = out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty());
     while let Some(entry) = entries.next() {
-        // `git_in` trims, so the first entry may have lost a leading blank of its `XY`.
-        match entry.strip_prefix("?? ") {
-            Some(path) => new += text_lines(&Path::new(top).join(path)),
-            None if !entry.is_empty() => {
+        match entry.strip_prefix(b"?? ") {
+            Some(path) => {
+                new += text_lines(&Path::new(top).join(std::ffi::OsStr::from_bytes(path)))
+            }
+            None => {
                 tracked = true;
                 // A rename or copy names its source in the next entry.
-                if entry.get(..2).is_some_and(|xy| xy.contains(['R', 'C'])) {
+                if entry
+                    .get(..2)
+                    .is_some_and(|xy| xy.contains(&b'R') || xy.contains(&b'C'))
+                {
                     entries.next();
                 }
             }
-            None => {}
         }
     }
     let (added, removed) = if tracked {
@@ -2548,6 +2552,13 @@ mod tests {
         assert_eq!(local_diff(top), None);
         std::fs::write(dir.path().join("bin2"), b"\0").unwrap();
         assert_eq!(local_diff(top).as_deref(), Some("changed"));
+        // A file name that is not UTF-8 still counts (where the file system takes one:
+        // macOS's refuses it).
+        use std::os::unix::ffi::OsStrExt;
+        let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xff.txt"));
+        if std::fs::write(odd, "1\n").is_ok() {
+            assert_eq!(local_diff(top).as_deref(), Some("+1"));
+        }
         // A linked worktree names its branch; the main checkout does not.
         let wt = dir.path().join("wt");
         git(&["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
