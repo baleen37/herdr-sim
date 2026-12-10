@@ -7,6 +7,8 @@ const MOD = "sim-rails";
 const TITLE = "Session Rails";
 // The width the rails take once open (px at zoom 1), as Claude Code's right rail.
 const WIDTH = 380;
+// The least a widening leaves the pane left of the rails (px at zoom 1).
+const KEEP = 300;
 // How often the open rails ask again, for what changes without a turn (an edit by hand,
 // a PR merged on GitHub): a turn starting or ending asks at once (see render). herdr-sim
 // keeps open PRs' details 30 s, so a shorter poll would cost runs and no news.
@@ -20,8 +22,11 @@ const STATES = {
     MERGED: { label: "Merged", color: "#8957e5" },
     CLOSED: { label: "Closed", color: "#da3633" },
 };
-// This mod's panes in a tab (the focused one by default).
-const ours = (tab = focused()?.tab) => panes().filter((p) => p.mod === MOD && p.tab === tab);
+// Every pane of this mod.
+const ours = () => panes().filter((p) => p.mod === MOD);
+// The panes running copies have found as their own (see mine). Module scope, so every copy
+// shares it: a pane none has is a new copy's.
+const claimed = new Set();
 // A changed path that can't change what the rails show: git's own files (herdr-sim's
 // `git status` writes .git/index, which would wake the watch again) and build output.
 const noise = (path) => /\/(\.git|target|node_modules)(\/|$)/.test(path);
@@ -50,12 +55,16 @@ function openUrl(url) {
 // props { bin } names the binary when it isn't `herdr-sim` on PATH.
 export default class SimRails extends View {
     closing;
-    // While closing: the older copies this one closed; it closes itself once listed (see render).
-    old;
-    // Once listed: named (pane.rename), and sized to WIDTH (see render).
+    // Its own pane, once listed.
+    pane;
+    // The terminal focused when it started: the keyboard goes back there after placing.
+    from;
+    // Once listed: placed (toggled off, or moved to the tab's right edge), named, sized to WIDTH (see render).
+    placed;
+    ready;
     named;
     fitted;
-    // The tab the rails are in: they show its terminals only.
+    // The tab the rails are in: they show its terminals only. The focused one until its pane is listed.
     tab;
     width;
     last;
@@ -85,17 +94,9 @@ export default class SimRails extends View {
     scroll;
     reveal;
     init(_props, cx) {
-        // The tab's panes don't list this one yet: any listed is an older copy, so this is a toggle off.
-        const tab = focused()?.tab, others = ours(tab);
-        this.tab = tab;
-        if (others.length) {
-            this.closing = true;
-            for (const p of others)
-                run("pane.close", { pane: p.pane });
-            // This copy shows up in panes() a little later, which redraws it: render closes it then.
-            this.old = new Set(others.map((p) => p.pane));
-            return;
-        }
+        this.tab = focused()?.tab;
+        // A terminal to give the keyboard back to (see place).
+        this.from = focused()?.terminal ? focused().pane : null;
         this.view = null;
         this.width = null;
         this.opened = new Map();
@@ -120,6 +121,68 @@ export default class SimRails extends View {
         else
             this.stale = true; });
     }
+    // Its own pane: one of this mod's in the shown tab that no running copy has. panes() lists it
+    // a little after init, or already at init when it was opened in a tab not shown then.
+    // Its tab is the rails' tab.
+    mine() {
+        if (!this.pane) {
+            const tab = focused()?.tab;
+            const p = ours().find((p) => p.tab === tab && !claimed.has(p.pane));
+            if (p) {
+                claimed.add(p.pane);
+                this.pane = p.pane;
+                if (p.tab !== this.tab)
+                    this.last = null;
+                this.tab = p.tab;
+            }
+        }
+        return this.pane ? panes().find((p) => p.pane === this.pane) : undefined;
+    }
+    // Once listed: copies already in its tab mean the key was a toggle off, so close them and
+    // itself. Otherwise go to the tab's right edge: walk `pane.go right` from itself and, if a pane
+    // is there, close and split that one instead (props.placed). The keyboard goes back where it was.
+    // Through the CLI: focused() inside one task doesn't follow the commands it runs.
+    // True when this copy stays.
+    async place(me) {
+        // Split here by a copy that moved itself: the copy beside it is that one, closing.
+        if (props()?.placed)
+            return true;
+        const others = ours().filter((p) => p.tab === me.tab && p.pane !== me.pane && claimed.has(p.pane));
+        if (others.length) {
+            this.closing = true;
+            for (const p of [...others, me])
+                run("pane.close", { pane: p.pane });
+            return false;
+        }
+        // The keyboard goes back to the terminal it opened from, if that is in its tab (a split into a
+        // tab not shown starts the copy earlier, with another tab's focus); else to what has it now.
+        const back = panes().some((p) => p.pane === this.from && p.tab === me.tab) ? this.from : focused()?.pane;
+        const app = (command, args) => exec("herdr-app", ["do", command, JSON.stringify(args)]);
+        const at = async () => JSON.parse((await exec("herdr-app", ["status"])).stdout).focused_pane;
+        try {
+            await app("pane.focus", { pane: me.pane });
+            let edge = me.pane;
+            for (let i = 0; i < 8; i++) {
+                await app("pane.go", { direction: "right" });
+                const f = await at();
+                if (!f || f === edge)
+                    break;
+                edge = f;
+            }
+            if (edge !== me.pane) {
+                // Closing this pane ends this task: the split and the focus go first. A split that
+                // made no pane leaves the rails where they opened.
+                const r = await app("pane.split", { direction: "right", pane: edge, mod: MOD, props: { ...(props() ?? {}), placed: true } });
+                this.closing = r.code === 0 && Boolean(JSON.parse(r.stdout).pane);
+            }
+        }
+        catch { /* left where it opened */ }
+        if (back)
+            await app("pane.focus", { pane: back }).catch(() => undefined);
+        if (this.closing)
+            run("pane.close", { pane: me.pane });
+        return !this.closing;
+    }
     shown() {
         return focused()?.tab === this.tab && window()?.visible !== false;
     }
@@ -137,7 +200,7 @@ export default class SimRails extends View {
         return this.last ?? {};
     }
     refresh(cx) {
-        if (checking())
+        if (checking() || this.closing)
             return;
         if (this.busy) {
             this.again = true;
@@ -398,27 +461,27 @@ export default class SimRails extends View {
     }
     render(cx) {
         // A new pane is listed a little after init, which redraws it. Commands run in tasks (see Watch out).
-        if (this.closing) {
-            // The toggle's closing copy: close itself once listed, and only itself (a copy opened meanwhile stays).
-            const me = this.old && ours(this.tab).find((p) => !this.old.has(p.pane));
-            if (me) {
-                this.old = null;
-                cx.spawn(async () => { run("pane.close", { pane: me.pane }); });
-            }
+        if (this.closing)
             return div();
+        const me = this.mine();
+        if (me && !this.placed && !checking()) {
+            this.placed = true;
+            cx.spawn(async (cx) => { this.ready = await this.place(me); cx.notify(); });
         }
-        const me = ours(this.tab)[0];
-        if (me && !checking()) {
+        if (me && this.ready) {
             if (!this.named) {
                 this.named = true;
                 cx.spawn(async () => { run("pane.rename", { pane: me.pane, name: TITLE }); });
             }
             // WIDTH in one resize, once the first width is known. run("pane.resize") from a mod does nothing; the CLI does.
-            const px = this.width ? Math.round(this.width - WIDTH) : 0;
+            // Widening takes from the pane it split, about as wide as the rails then: it keeps KEEP.
+            const px = this.width ? Math.round(Math.max(this.width - WIDTH, Math.min(0, KEEP - this.width))) : 0;
             if (this.width && !this.fitted) {
                 this.fitted = true;
-                if (px > 0)
-                    cx.spawn(async () => { await exec("herdr-app", ["do", "pane.resize", JSON.stringify({ pane: me.pane, direction: "right", px })]).catch(() => undefined); });
+                // Its left border moves right to narrow it, left to widen it.
+                const move = { pane: me.pane, direction: px > 0 ? "right" : "left", px: Math.abs(px) };
+                if (px)
+                    cx.spawn(async () => { await exec("herdr-app", ["do", "pane.resize", JSON.stringify(move)]).catch(() => undefined); });
             }
         }
         // Left alone in its tab (every other pane closed), the rails close too: they follow nothing.

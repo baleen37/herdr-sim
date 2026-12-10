@@ -101,7 +101,7 @@ or opened.
 The Herdr desktop app (`herdr-app`) has no plugin hooks, so herdr-sim comes to
 it as a mod, `sim-rails`, on top of Herdr's own `main` layout: no layout of its
 own. `cmd-shift-a` (or "Session Rails" in the palette) opens it as a pane right
-of the terminals, 380 px wide, as Claude Code's right rail; `cmd-shift-a` again
+of the terminals at the tab's right edge (never between two panes), 380 px wide, as Claude Code's right rail; `cmd-shift-a` again
 (or `q` in it) closes it. It follows the focused terminal in its tab:
 
 - **Environment**: the folder (`herdr-sim · ~/dev`), branch and `owner/repo`.
@@ -175,7 +175,7 @@ Claude Code's "Changes" panel as a right-hand split.
   folds a file; `c` writes a comment on the cursor's line and types it into
   the agent's prompt as `path:line — comment`, unsent, so more can join it
   (`Enter` sends it there, `Backspace` on an empty one cancels); `Tab`
-  switches side, `z` hides the tree (and shows it again, focused), `e` opens
+  switches side, `z` hides the tree (and shows it again, focused; a pane narrower than 60 columns keeps it hidden), `e` opens
   the file in `$EDITOR` at the line (quitting it brings the diff back), `q`
   brings the panel back. A PR's diff opened before draws at once from its
   saved copy, then refreshes from GitHub.
