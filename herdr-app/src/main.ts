@@ -1,6 +1,6 @@
-import { View, div, svg, type AsyncContext, type Color, type Context, type FocusHandle, type KeyEvent } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { agents, panes, focused, terminals, exec, run, theme, props, settings, nextCommand, window } from "herdr";
+import { View, div, svg, type AsyncContext, type Color, type Context, type Element, type FocusHandle, type KeyEvent } from "gpui-kit";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { agents, panes, focused, terminals, exec, run, theme, props, settings, nextCommand, window, checking } from "herdr";
 import { ago, repoOf, splitDiff, stateOf, type Change, type Pr, type Rails, type Task } from "./links.ts";
 
 // This folder's name: `pane.split {mod}` opens it, and panes() names its panes with it.
@@ -8,9 +8,10 @@ const MOD = "sim-rails";
 const TITLE = "Session Rails";
 // The width the rails take once open (px at zoom 1), as Claude Code's right rail.
 const WIDTH = 380;
-// How often the open rails ask again. herdr-sim keeps PR details between runs
-// (open ones 30 s, merged and closed 10 min), so most asks cost no GitHub call.
-const POLL = 10000;
+// How often the open rails ask again, for what changes without a turn (an edit by hand,
+// a PR merged on GitHub): a turn starting or ending asks at once (see render). herdr-sim
+// keeps open PRs' details 30 s, so a shorter poll would cost runs and no news.
+const POLL = 30000;
 // GitHub's own state colours, so they read the same in every theme.
 const STATES: Record<string, { label: string; color: Color }> = {
   OPEN: { label: "Open", color: "#238636" },
@@ -54,7 +55,10 @@ export default class SimRails extends View {
   tab: string;
   width: number | null;
   last: Target;
-  shownContext: string | null;
+  // The target and its agent's state at the last look: either changing asks again.
+  looked: string | null;
+  // A poll skipped while the tab or the window wasn't shown: render asks once they are.
+  stale: boolean;
   view: Shown | null;
   // view, while it is the current target's (see render).
   current: Shown | null;
@@ -68,6 +72,9 @@ export default class SimRails extends View {
   // The row marked this render (see marked).
   mark: string | null;
   showDone: boolean;
+  // The rows' scroll area: a key that moves the selection reveals it (scroll_to_item).
+  scroll: ScrollHandle;
+  reveal: boolean;
 
   init(_props: unknown, cx: AsyncContext) {
     // The tab's panes don't list this one yet: any listed is an older copy, so this is a toggle off.
@@ -89,6 +96,9 @@ export default class SimRails extends View {
     this.view = null;
     this.width = null;
     this.handle = cx.focus_handle();
+    this.scroll = ScrollHandle.new();
+    // `herdr-app check` runs init for real: draw only, run no herdr-sim and start no timers.
+    if (checking()) return;
     cx.spawn(async (cx: AsyncContext) => {
       for (;;) {
         if ((await nextCommand()) === "focus") { this.handle.focus(); cx.notify(); }
@@ -107,8 +117,12 @@ export default class SimRails extends View {
       if (px > 0) exec("herdr-app", ["do", "pane.resize", JSON.stringify({ pane: me.pane, direction: "right", px })]).catch((): void => undefined);
     });
     this.refresh(cx);
-    // Only while its tab is the one shown.
-    cx.timer.every(POLL, (cx: AsyncContext) => { if (focused()?.tab === this.tab) this.refresh(cx); });
+    // Only while its tab and the window are shown; otherwise render asks when they are again.
+    cx.timer.every(POLL, (cx: AsyncContext) => { if (this.shown()) this.refresh(cx); else this.stale = true; });
+  }
+
+  shown(): boolean {
+    return focused()?.tab === this.tab && window()?.visible !== false;
   }
 
   // The terminal focused in the rails' own tab, its pane and folder. Otherwise (the rails
@@ -124,6 +138,7 @@ export default class SimRails extends View {
   }
 
   refresh(cx: Context) {
+    if (checking()) return;
     if (this.busy) { this.again = true; return; }
     this.busy = true;
     const target = this.target(), { terminal, cwd } = target, context = JSON.stringify(target);
@@ -215,6 +230,7 @@ export default class SimRails extends View {
       case "escape": run("pane.go", { direction: "left" }); break;
       default: return;
     }
+    this.reveal = true;
     cx.stop_propagation();
     cx.notify();
   }
@@ -313,10 +329,13 @@ export default class SimRails extends View {
       cx.spawn(async () => { run("pane.close", { pane: me.pane }); });
     }
     const t = theme() as Theme;
-    // Ask again when the focused terminal changes.
-    const context = JSON.stringify(this.target());
-    if (context !== this.shownContext) this.refresh(cx);
-    this.shownContext = context;
+    // Ask again when the focused terminal changes, when its agent starts or ends a turn
+    // (files, PRs and tasks change then), and after polls skipped while hidden.
+    const target = this.target(), context = JSON.stringify(target);
+    const agent = target.terminal ? agents().find((a) => a.address === target.terminal) : null;
+    const look = `${context} ${agent?.status} ${agent?.since}`;
+    if (look !== this.looked || (this.stale && this.shown())) { this.stale = false; this.refresh(cx); }
+    this.looked = look;
     // Rows show only for the target they were looked up for: another terminal's never linger.
     this.current = this.view?.context === context ? this.view : null;
     this.mark = this.handle.is_focused() ? this.chosen(this.items()) : null;
@@ -324,35 +343,43 @@ export default class SimRails extends View {
     const v = this.current, d = v?.data, env = d?.environment, now = Date.now() / 1000;
     const { running, done } = this.tasks();
     const prs = d ? [...(d.branch ? [d.branch] : []), ...d.prs] : [];
+    // The scroll area's children, in order; `at` notes where the marked row is, for scroll_to_item.
+    const rows: Element[] = [];
+    let at = -1;
+    const add = (el: Element, key?: string) => { if (key && this.marked(key)) at = rows.length; rows.push(el); };
+    if (this.error) add(div().px(10).py(4).text_size(11).text_color(t.ansi1).child(this.error));
+    if (!v) add(this.empty("Looking at the focused terminal…", t));
+    else {
+      add(this.heading("Environment", t, true));
+      if (env) {
+        add(this.fact("folder", "Folder", env.folder ?? "", t, env.parent));
+        if (env.branch) add(this.fact("git-branch", "Branch", env.branch, t));
+        if (env.repo) add(this.fact("archive", "Repository", env.repo, t));
+      } else add(this.empty("No local folder", t));
+      add(this.heading("Changes", t));
+      for (const c of d.changes) add(this.change(c, t), c.top);
+      for (const p of prs) add(this.row(p, t), p.url);
+      if (!d.changes.length && !prs.length) add(this.empty("No changes or PRs", t));
+      add(this.heading("Background tasks", t));
+      for (const task of running) add(this.task(task, t, now), `task-${task.id}`);
+      if (done.length) add(h_flex().id("done").flex_none().px(10).py(6).gap(8).items_center().rounded(7).cursor_pointer()
+        .when(this.marked("done"), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.toggleDone(); cx.notify(); })
+        .child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(this.showDone ? "▾" : "▸"))
+        .child(div().text_size(12).text_color(t.dim).child(`${done.length} finished`)), "done");
+      if (this.showDone) for (const task of done) add(this.task(task, t, now), `task-${task.id}`);
+      if (!running.length && !done.length) add(this.empty(
+        !v.agent ? "Focus a Claude Code or Codex terminal to see its tasks"
+          : !d.session ? "No unique session found for this terminal" : "No background tasks", t));
+    }
+    // Only after a key: a click or a refresh leaves the scroll where the person put it.
+    if (this.reveal && at >= 0) this.scroll.scroll_to_item(at);
+    this.reveal = false;
     return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().bg(t.background)
       .border_l(1).border_color(this.handle.is_focused() ? t.accent : t.border).text_color(t.foreground).text_size(13)
       .on_size_change((size) => { if (!this.width && size.width > 0) this.width = size.width / Number(settings()?.zoom ?? 1); })
       // The pane's own header names it (pane.rename): no title row of its own.
       .track_focus(this.handle).on_key_down((e: KeyEvent, cx: Context) => this.key(e, cx))
-      .child(v_flex().id("rails").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
-        .when(Boolean(this.error), (e) => e.child(div().px(10).py(4).text_size(11).text_color(t.ansi1).child(this.error)))
-        .when(!v, (e) => e.child(this.empty("Looking at the focused terminal…", t)))
-        .when(Boolean(v), (e) => e
-          .child(this.heading("Environment", t, true))
-          .when(Boolean(env), (e) => e
-            .child(this.fact("folder", "Folder", env.folder ?? "", t, env.parent))
-            .when(Boolean(env.branch), (e) => e.child(this.fact("git-branch", "Branch", env.branch, t)))
-            .when(Boolean(env.repo), (e) => e.child(this.fact("archive", "Repository", env.repo, t))))
-          .when(!env, (e) => e.child(this.empty("No local folder", t)))
-          .child(this.heading("Changes", t))
-          .children(d.changes.map((c) => this.change(c, t)))
-          .children(prs.map((p) => this.row(p, t)))
-          .when(!d.changes.length && !prs.length, (e) => e.child(this.empty("No changes or PRs", t)))
-          .child(this.heading("Background tasks", t))
-          .children(running.map((task) => this.task(task, t, now)))
-          .when(done.length > 0, (e) => e.child(h_flex().id("done").flex_none().px(10).py(6).gap(8).items_center().rounded(7).cursor_pointer()
-            .when(this.marked("done"), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { this.toggleDone(); cx.notify(); })
-            .child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(this.showDone ? "▾" : "▸"))
-            .child(div().text_size(12).text_color(t.dim).child(`${done.length} finished`))))
-          .when(this.showDone, (e) => e.children(done.map((task) => this.task(task, t, now))))
-          .when(!running.length && !done.length, (e) => e.child(this.empty(
-            !v.agent ? "Focus a Claude Code or Codex terminal to see its tasks"
-              : !d.session ? "No unique session found for this terminal" : "No background tasks", t)))));
+      .child(v_flex().id("rails").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(6).gap(1).children(rows));
   }
 }
