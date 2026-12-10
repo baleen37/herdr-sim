@@ -29,9 +29,11 @@ const ours = () => panes().filter((p) => p.mod === MOD);
 // The panes running copies have found as their own (see mine). Module scope, so every copy
 // shares it: a pane none has is a new copy's.
 const claimed = new Set();
-// A changed path that can't change what the rails show: git's own files (herdr-sim's
-// `git status` writes .git/index, which would wake the watch again) and build output.
-const noise = (path) => /\/(\.git|target|node_modules)(\/|$)/.test(path);
+// A changed path under the watched `dir` that can't change what the rails show: git's own
+// files (herdr-sim's `git status` writes .git/index, which would wake the watch again) and
+// build output (`node_modules` anywhere, `target` only at the folder's top: a source folder
+// named `target` is code).
+const noise = (dir, path) => /\/(\.git|node_modules)(\/|$)/.test(path) || path === `${dir}/target` || path.startsWith(`${dir}/target/`);
 // herdr-sim before --rails-json fails on the flag; one older still prints nothing.
 function parse(stdout) {
     try {
@@ -278,7 +280,7 @@ export default class SimRails extends View {
                     }
                     if (this.watches.get(dir) !== w)
                         return;
-                    if (paths.some((p) => !noise(p)))
+                    if (paths.some((p) => !noise(dir, p)))
                         this.changed(cx);
                     w = watchFolder(dir);
                     this.watches.set(dir, w);
