@@ -1227,7 +1227,7 @@ fn draw(title: &str, tree: &[(String, Option<usize>)], bottom: &str, view: View)
     let offset = list_offset(tree, selected, body.saturating_sub(1));
     // The top line's file keeps its header in view, over that line.
     let sticky = at.get(scroll).filter(|a| a.1.is_some()).map(|a| a.0);
-    let text_width = if tree_shown { dw - 1 } else { dw };
+    let text_width = if tree_shown { dw.saturating_sub(1) } else { dw };
     // The sidebar runs from the diff's last column to the edge, a column of
     // margin each side, and down as far as the tree.
     let inner = (width + 1).saturating_sub(dw + 2);

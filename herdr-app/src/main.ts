@@ -1,6 +1,6 @@
 import { View, div, svg, type AsyncContext, type Color, type Context, type Element, type FocusHandle, type KeyEvent } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, panes, focused, terminals, exec, run, theme, props, settings, nextCommand, window, checking } from "herdr";
+import { agents, panes, focused, terminals, exec, run, theme, props, settings, nextCommand, window, checking, watchFolder, type FolderWatch } from "herdr";
 import { ago, repoOf, splitDiff, stateOf, type Change, type Pr, type Rails, type Task } from "./links.ts";
 
 // This folder's name: `pane.split {mod}` opens it, and panes() names its panes with it.
@@ -12,6 +12,8 @@ const WIDTH = 380;
 // a PR merged on GitHub): a turn starting or ending asks at once (see render). herdr-sim
 // keeps open PRs' details 30 s, so a shorter poll would cost runs and no news.
 const POLL = 30000;
+// How long file changes settle before the rails ask again: a save or a checkout is many events.
+const SETTLE = 1000;
 // GitHub's own state colours, so they read the same in every theme.
 const STATES: Record<string, { label: string; color: Color }> = {
   OPEN: { label: "Open", color: "#238636" },
@@ -30,6 +32,10 @@ interface Item { key: string; open: () => void; diff?: () => void }
 
 // This mod's panes in a tab (the focused one by default).
 const ours = (tab = focused()?.tab) => panes().filter((p) => p.mod === MOD && p.tab === tab);
+
+// A changed path that can't change what the rails show: git's own files (herdr-sim's
+// `git status` writes .git/index, which would wake the watch again) and build output.
+const noise = (path: string): boolean => /\/(\.git|target|node_modules)(\/|$)/.test(path);
 
 // herdr-sim before --rails-json fails on the flag; one older still prints nothing.
 function parse(stdout: string): Rails {
@@ -51,10 +57,20 @@ function openUrl(url: string): void {
 // props { bin } names the binary when it isn't `herdr-sim` on PATH.
 export default class SimRails extends View {
   closing: boolean;
+  // While closing: the older copies this one closed; it closes itself once listed (see render).
+  old: Set<string>;
+  // Once listed: named (pane.rename), and sized to WIDTH (see render).
+  named: boolean;
+  fitted: boolean;
   // The tab the rails are in: they show its terminals only.
   tab: string;
   width: number | null;
   last: Target;
+  // What a row opened (its source → the pane): opening it again goes to that pane.
+  opened: Map<string, string>;
+  // The folders watched for file changes, each with its pending call.
+  watches: Map<string, FolderWatch>;
+  settling: boolean;
   // The target and its agent's state at the last look: either changing asks again.
   looked: string | null;
   // A poll skipped while the tab or the window wasn't shown: render asks once they are.
@@ -79,22 +95,18 @@ export default class SimRails extends View {
   init(_props: unknown, cx: AsyncContext) {
     // The tab's panes don't list this one yet: any listed is an older copy, so this is a toggle off.
     const tab = focused()?.tab, others = ours(tab);
+    this.tab = tab;
     if (others.length) {
       this.closing = true;
       for (const p of others) run("pane.close", { pane: p.pane });
-      // This copy shows up in panes() a little later: close it then, and only it
-      // (a copy opened meanwhile stays). Give up after 2 s.
-      const old = new Set(others.map((p) => p.pane)), since = Date.now();
-      const close = cx.timer.every(100, () => {
-        const me = ours(tab).find((p) => !old.has(p.pane));
-        if (me) run("pane.close", { pane: me.pane });
-        if (me || Date.now() - since > 2000) close.cancel();
-      });
+      // This copy shows up in panes() a little later, which redraws it: render closes it then.
+      this.old = new Set(others.map((p) => p.pane));
       return;
     }
-    this.tab = tab;
     this.view = null;
     this.width = null;
+    this.opened = new Map();
+    this.watches = new Map();
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     // `herdr-app check` runs init for real: draw only, run no herdr-sim and start no timers.
@@ -104,19 +116,7 @@ export default class SimRails extends View {
         if ((await nextCommand()) === "focus") { this.handle.focus(); cx.notify(); }
       }
     });
-    // Once listed: name the pane, and give it WIDTH in one resize once its first width is known.
-    // run("pane.resize") from a mod does nothing; the CLI does.
-    let named = false;
-    const fit = cx.timer.every(100, () => {
-      const me = ours(tab)[0];
-      if (!me) return;
-      if (!named) { named = true; run("pane.rename", { pane: me.pane, name: TITLE }); }
-      if (!this.width) return;
-      fit.cancel();
-      const px = Math.round(this.width - WIDTH);
-      if (px > 0) exec("herdr-app", ["do", "pane.resize", JSON.stringify({ pane: me.pane, direction: "right", px })]).catch((): void => undefined);
-    });
-    this.refresh(cx);
+    // The first look is render's (looked is still null).
     // Only while its tab and the window are shown; otherwise render asks when they are again.
     cx.timer.every(POLL, (cx: AsyncContext) => { if (this.shown()) this.refresh(cx); else this.stale = true; });
   }
@@ -157,6 +157,9 @@ export default class SimRails extends View {
         if (JSON.stringify(this.target()) !== context) return;
         this.view = { agent: claude || codex, data: parse(r.stdout), context };
         this.error = null;
+        // Watch the terminal's folder and the checkouts with changes, outermost only.
+        const dirs = [...new Set([...(local && cwd ? [cwd] : []), ...this.view.data.changes.map((c) => c.top)])];
+        this.watch(dirs.filter((d) => !dirs.some((o) => o !== d && d.startsWith(`${o}/`))), cx);
       } catch (e) { this.error = e instanceof Error ? e.message : String(e); }
       finally {
         this.busy = false; cx.notify();
@@ -165,18 +168,53 @@ export default class SimRails extends View {
     });
   }
 
-  // A terminal right of the session's: herdr-sim's diff view, or a task's log.
-  split(argv: string[]) {
+  // Keeps the watches on `dirs`: a file change there asks again once changes settle.
+  // A watch that fails (Herdr's 64-folder limit) is left to the poll.
+  watch(dirs: string[], cx: AsyncContext) {
+    for (const [dir, w] of this.watches) if (!dirs.includes(dir)) { this.watches.delete(dir); w.cancel(); }
+    for (const dir of dirs) {
+      if (this.watches.has(dir)) continue;
+      let w = watchFolder(dir);
+      this.watches.set(dir, w);
+      cx.spawn(async (cx: AsyncContext) => {
+        for (;;) {
+          let paths: string[];
+          try { paths = await w; } catch { if (this.watches.get(dir) === w) this.watches.delete(dir); return; }
+          if (this.watches.get(dir) !== w) return;
+          if (paths.some((p) => !noise(p))) this.changed(cx);
+          w = watchFolder(dir);
+          this.watches.set(dir, w);
+        }
+      });
+    }
+  }
+
+  // Files changed: ask again after SETTLE, once however many changes come meanwhile.
+  changed(cx: AsyncContext) {
+    if (!this.shown()) { this.stale = true; return; }
+    if (this.settling) return;
+    this.settling = true;
+    const settle = cx.timer.every(SETTLE, (cx: AsyncContext) => { settle.cancel(); this.settling = false; this.refresh(cx); });
+  }
+
+  // A terminal right of the session's: herdr-sim's diff view, or a task's log. A row
+  // whose pane is still open goes there instead of opening another.
+  split(source: string, argv: string[]) {
+    const had = this.opened.get(source);
+    if (had && panes().some((p) => p.pane === had)) { run("pane.focus", { pane: had }); return; }
     const pane = this.last?.pane;
-    run("pane.split", { direction: "right", ...(pane ? { pane } : {}), argv });
+    // The CLI prints the new pane, which run() doesn't return.
+    exec("herdr-app", ["do", "pane.split", JSON.stringify({ direction: "right", ...(pane ? { pane } : {}), argv })])
+      .then((r) => { const id = (JSON.parse(r.stdout) as { pane?: string }).pane; if (id) this.opened.set(source, id); })
+      .catch((): void => undefined);
   }
 
   openDiff(source: string) {
-    this.split(["env", `HERDR_SIM_DIFF_SOURCE=${source}`, bin(), "--diff-pane"]);
+    this.split(source, ["env", `HERDR_SIM_DIFF_SOURCE=${source}`, bin(), "--diff-pane"]);
   }
 
   openLog(task: Task) {
-    if (task.output) this.split(["tail", "-n", "+1", "-f", task.output]);
+    if (task.output) this.split(`log:${task.id}`, ["tail", "-n", "+1", "-f", task.output]);
   }
 
   // The session's tasks, newest first: running ones, and the finished ones folded under one row.
@@ -320,10 +358,25 @@ export default class SimRails extends View {
   }
 
   render(cx: Context) {
-    if (this.closing) return div();
-    // Left alone in its tab (every other pane closed), the rails close too: they follow nothing.
-    // That close redraws this pane, so render sees it; the close itself runs in a task (see Watch out).
+    // A new pane is listed a little after init, which redraws it. Commands run in tasks (see Watch out).
+    if (this.closing) {
+      // The toggle's closing copy: close itself once listed, and only itself (a copy opened meanwhile stays).
+      const me = this.old && ours(this.tab).find((p) => !this.old.has(p.pane));
+      if (me) { this.old = null; cx.spawn(async () => { run("pane.close", { pane: me.pane }); }); }
+      return div();
+    }
     const me = ours(this.tab)[0];
+    if (me && !checking()) {
+      if (!this.named) { this.named = true; cx.spawn(async () => { run("pane.rename", { pane: me.pane, name: TITLE }); }); }
+      // WIDTH in one resize, once the first width is known. run("pane.resize") from a mod does nothing; the CLI does.
+      const px = this.width ? Math.round(this.width - WIDTH) : 0;
+      if (this.width && !this.fitted) {
+        this.fitted = true;
+        if (px > 0) cx.spawn(async () => { await exec("herdr-app", ["do", "pane.resize", JSON.stringify({ pane: me.pane, direction: "right", px })]).catch((): void => undefined); });
+      }
+    }
+    // Left alone in its tab (every other pane closed), the rails close too: they follow nothing.
+    // That close redraws this pane, so render sees it.
     if (me && panes().every((p) => p.tab !== this.tab || p.mod === MOD)) {
       this.closing = true;
       cx.spawn(async () => { run("pane.close", { pane: me.pane }); });
@@ -333,7 +386,8 @@ export default class SimRails extends View {
     // (files, PRs and tasks change then), and after polls skipped while hidden.
     const target = this.target(), context = JSON.stringify(target);
     const agent = target.terminal ? agents().find((a) => a.address === target.terminal) : null;
-    const look = `${context} ${agent?.status} ${agent?.since}`;
+    // `since` alone: a done agent turning idle when looked at keeps it, and needs no look.
+    const look = `${context} ${agent?.since}`;
     if (look !== this.looked || (this.stale && this.shown())) { this.stale = false; this.refresh(cx); }
     this.looked = look;
     // Rows show only for the target they were looked up for: another terminal's never linger.
@@ -377,7 +431,7 @@ export default class SimRails extends View {
     this.reveal = false;
     return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().bg(t.background)
       .border_l(1).border_color(this.handle.is_focused() ? t.accent : t.border).text_color(t.foreground).text_size(13)
-      .on_size_change((size) => { if (!this.width && size.width > 0) this.width = size.width / Number(settings()?.zoom ?? 1); })
+      .on_size_change((size, cx) => { if (!this.width && size.width > 0) { this.width = size.width / Number(settings()?.zoom ?? 1); cx.notify(); } })
       // The pane's own header names it (pane.rename): no title row of its own.
       .track_focus(this.handle).on_key_down((e: KeyEvent, cx: Context) => this.key(e, cx))
       .child(v_flex().id("rails").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).p(6).gap(1).children(rows));
