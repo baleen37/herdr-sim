@@ -14,6 +14,8 @@ const KEEP = 300;
 // a PR merged on GitHub): a turn starting or ending asks at once (see render). herdr-sim
 // keeps open PRs' details 30 s, so a shorter poll would cost runs and no news.
 const POLL = 30000;
+// How many targets' last looks the rails keep (see seen).
+const SEEN = 20;
 // How long file changes settle before the rails ask again: a save or a checkout is many events.
 const SETTLE = 1000;
 // GitHub's own state colours, so they read the same in every theme.
@@ -85,6 +87,9 @@ export default class SimRails extends View {
   // A poll skipped while the tab or the window wasn't shown: render asks once they are.
   stale: boolean;
   view: Shown | null;
+  // The last look for each target, newest last: a terminal focused again shows its rows at
+  // once while it is looked at again.
+  seen: Map<string, Shown>;
   // view, while it is the current target's (see render).
   current: Shown | null;
   error: string | null;
@@ -106,6 +111,7 @@ export default class SimRails extends View {
     // A terminal to give the keyboard back to (see place).
     this.from = focused()?.terminal ? focused().pane : null;
     this.view = null;
+    this.seen = new Map();
     this.width = null;
     this.opened = new Map();
     this.watches = new Map();
@@ -215,6 +221,9 @@ export default class SimRails extends View {
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `herdr-sim exited ${r.code}`);
         if (JSON.stringify(this.target()) !== context) return;
         this.view = { agent: claude || codex, data: parse(r.stdout), context };
+        this.seen.delete(context);
+        this.seen.set(context, this.view);
+        if (this.seen.size > SEEN) this.seen.delete(this.seen.keys().next().value);
         this.error = null;
         // Watch the terminal's folder and the checkouts with changes, outermost only.
         const dirs = [...new Set([...(local && cwd ? [cwd] : []), ...this.view.data.changes.map((c) => c.top)])];
@@ -451,8 +460,9 @@ export default class SimRails extends View {
     const look = `${context} ${agent?.since}`;
     if (look !== this.looked || (this.stale && this.shown())) { this.stale = false; this.refresh(cx); }
     this.looked = look;
-    // Rows show only for the target they were looked up for: another terminal's never linger.
-    this.current = this.view?.context === context ? this.view : null;
+    // Rows show only for the target they were looked up for (its last look while a new one runs):
+    // another terminal's never linger.
+    this.current = this.view?.context === context ? this.view : this.seen.get(context) ?? null;
     this.mark = this.handle.is_focused() ? this.chosen(this.items()) : null;
 
     const v = this.current, d = v?.data, env = d?.environment, now = Date.now() / 1000;
