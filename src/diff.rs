@@ -165,6 +165,11 @@ pub fn run(saved: &Path) -> anyhow::Result<()> {
     loop {
         let (rows, width) = size();
         let body = rows.saturating_sub(2);
+        // Too narrow, the tree goes (and the focus with it) until the pane widens.
+        let tree_on = tree_on(tree_shown, width);
+        if !tree_on {
+            focus = Focus::Diff;
+        }
         if let Ok((fresh_title, fresh)) = fetched.try_recv() {
             title = fresh_title;
             if let Some(fresh) = fresh.filter(|fresh| *fresh != files) {
@@ -263,7 +268,7 @@ pub fn run(saved: &Path) -> anyhow::Result<()> {
             cursor,
             scroll,
             focus,
-            tree_shown,
+            tree_shown: tree_on,
             rows,
             width,
         };
@@ -364,13 +369,13 @@ pub fn run(saved: &Path) -> anyhow::Result<()> {
             // z hides the file tree, or shows it again with the focus in it.
             Ok(Event::Key(b'z')) => {
                 tree_shown = !tree_shown;
-                focus = if tree_shown {
+                focus = if tree_shown && width >= TREE_MIN {
                     Focus::Files
                 } else {
                     Focus::Diff
                 };
             }
-            Ok(Event::Key(b'\t')) if tree_shown => {
+            Ok(Event::Key(b'\t')) if tree_on => {
                 focus = if focus == Focus::Files {
                     Focus::Diff
                 } else {
@@ -435,7 +440,7 @@ pub fn run(saved: &Path) -> anyhow::Result<()> {
             // A click picks a file in the tree, or a line of the diff; on a
             // header, the sticky one too, it folds the file.
             Ok(Event::Press { x, y }) => {
-                if tree_shown && x > diff_width(width, tree_shown) {
+                if tree_on && x > diff_width(width, tree_on) {
                     focus = Focus::Files;
                     // Below the sidebar's title row.
                     let offset = list_offset(&tree, selected, body.saturating_sub(1));
@@ -873,6 +878,15 @@ pub fn edit_pane() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The narrowest pane that shows the file tree: the tree takes at least 24
+/// columns, and the diff keeps 36 beside it.
+const TREE_MIN: usize = 60;
+
+/// Whether the file tree shows: asked for (`z`), and the pane wide enough.
+fn tree_on(tree_shown: bool, width: usize) -> bool {
+    tree_shown && width >= TREE_MIN
+}
+
 /// The diff box's width; the file tree, if shown, takes the rest.
 fn diff_width(width: usize, tree_shown: bool) -> usize {
     if !tree_shown {
@@ -1189,6 +1203,16 @@ struct View<'a> {
 /// Draws the header, the scroll of files beside the sidebar of their tree,
 /// and `bottom`: the key hints, a note, or a comment being written.
 fn draw(title: &str, tree: &[(String, Option<usize>)], bottom: &str, view: View) {
+    let out = frame(title, tree, bottom, view);
+    let mut stdout = io::stdout();
+    // One synchronized update (DEC mode 2026): terminals that know it show
+    // the frame whole, never half drawn.
+    let _ = stdout.write_all(format!("\x1b[?2026h{out}\x1b[?2026l").as_bytes());
+    let _ = stdout.flush();
+}
+
+/// What `draw` writes: every row, each placed and cleared.
+fn frame(title: &str, tree: &[(String, Option<usize>)], bottom: &str, view: View) -> String {
     let View {
         files,
         shown,
@@ -1296,11 +1320,7 @@ fn draw(title: &str, tree: &[(String, Option<usize>)], bottom: &str, view: View)
     for (i, line) in lines.iter().enumerate() {
         out += &format!("\x1b[{};1H\x1b[K{line}", i + 1);
     }
-    let mut stdout = io::stdout();
-    // One synchronized update (DEC mode 2026): terminals that know it show
-    // the frame whole, never half drawn.
-    let _ = stdout.write_all(format!("\x1b[?2026h{out}\x1b[?2026l").as_bytes());
-    let _ = stdout.flush();
+    out
 }
 
 /// A file's header in the scroll, `width` columns on a bar, brighter under
@@ -1451,6 +1471,36 @@ mod tests {
         let texts: Vec<&str> = runs.iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(texts, ["a", ",", "\"b,c\"", ",", "d"]);
         assert_ne!(runs[0].0, runs[2].0);
+    }
+
+    #[test]
+    fn narrow_panes_draw_and_drop_the_tree() {
+        let files =
+            files("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\n");
+        let shown: Vec<_> = files.iter().map(|f| diff_lines(f, false)).collect();
+        let at = layout(&files, &shown, &HashSet::new());
+        let folded = HashSet::new();
+        for width in [0, 1, 8, 12, 20, 23, 24, 30, 59, 60, 120] {
+            for tree_shown in [true, false] {
+                let view = View {
+                    files: &files,
+                    shown: &shown,
+                    at: &at,
+                    folded: &folded,
+                    cursor: 0,
+                    scroll: 0,
+                    focus: Focus::Diff,
+                    tree_shown,
+                    rows: 10,
+                    width,
+                };
+                // Used to panic (capacity overflow) with the tree at 20 columns or fewer.
+                frame("t", &tree(&files), "", view);
+            }
+        }
+        assert!(!tree_on(true, TREE_MIN - 1));
+        assert!(tree_on(true, TREE_MIN));
+        assert!(!tree_on(false, 200));
     }
 
     #[test]
