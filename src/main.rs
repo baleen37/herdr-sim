@@ -1183,13 +1183,24 @@ mod tests {
 
     #[test]
     fn missing_session_clears_the_previous_title_on_full_and_status_passes() {
-        use std::os::unix::fs::PermissionsExt;
-
         for status_only in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let herdr = dir.path().join("herdr");
-            fs::write(&herdr, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\n").unwrap();
-            fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+            // The fake herdr is made executable by a child (`install`), never written by this
+            // process: a test thread forking while this process holds it open for writing
+            // passes the descriptor on, and running it then fails with "Text file busy".
+            let source = dir.path().join("herdr.sh");
+            fs::write(
+                &source,
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\n",
+            )
+            .unwrap();
+            let made = Command::new("install")
+                .args(["-m", "755"])
+                .args([&source, &herdr])
+                .status()
+                .unwrap();
+            assert!(made.success());
             let mut run = Run {
                 herdr: herdr.display().to_string(),
                 home: dir.path().into(),
