@@ -1950,23 +1950,42 @@ fn worktree_branch(top: &str) -> Option<String> {
 
 /// `+a -d` the checkout at `top` has not committed, new untracked files'
 /// lines counted as added, as the diff pane shows them; `None` when clean.
+///
+/// One `git status` walks the checkout once (the walk for untracked files is
+/// nearly all the cost in a large one); a clean checkout stops there.
 fn local_diff(top: &str) -> Option<String> {
-    let tracked = git_in(top, &["diff", "--shortstat", "HEAD"]).unwrap_or_default();
-    let (added, removed) = shortstat_counts(&tracked);
-    let new: u64 = git_in(top, &["ls-files", "-z", "--others", "--exclude-standard"])
-        .unwrap_or_default()
-        .split('\0')
-        .filter(|f| !f.is_empty())
-        .map(|f| text_lines(&Path::new(top).join(f)))
-        .sum();
-    diff_text(added + new, removed).or_else(|| {
-        // Binary, empty, renamed and mode-only files still make this checkout dirty.
-        git_in(
-            top,
-            &["status", "--porcelain=v1", "--untracked-files=normal"],
-        )
-        .map(|_| "changed".into())
-    })
+    let status = git_in(
+        top,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ],
+    )?;
+    let (mut new, mut tracked, mut entries) = (0, false, status.split('\0'));
+    while let Some(entry) = entries.next() {
+        // `git_in` trims, so the first entry may have lost a leading blank of its `XY`.
+        match entry.strip_prefix("?? ") {
+            Some(path) => new += text_lines(&Path::new(top).join(path)),
+            None if !entry.is_empty() => {
+                tracked = true;
+                // A rename or copy names its source in the next entry.
+                if entry.get(..2).is_some_and(|xy| xy.contains(['R', 'C'])) {
+                    entries.next();
+                }
+            }
+            None => {}
+        }
+    }
+    let (added, removed) = if tracked {
+        shortstat_counts(&git_in(top, &["diff", "--shortstat", "HEAD"]).unwrap_or_default())
+    } else {
+        (0, 0)
+    };
+    // Binary, empty, renamed and mode-only files still make this checkout dirty.
+    diff_text(added + new, removed).or(Some("changed".into()))
 }
 
 /// Lines in the text file at `path`, as git counts them; none for a binary
@@ -2517,6 +2536,18 @@ mod tests {
         std::fs::write(dir.path().join(".gitignore"), "out\n").unwrap();
         std::fs::write(dir.path().join("out"), "1\n2\n").unwrap();
         assert_eq!(local_diff(top).as_deref(), Some("+5 -1"));
+        // A new folder's files each count; a rename lists its source too, which is no new file.
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/x.txt"), "1\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["mv", "a.txt", "renamed.txt"]);
+        assert_eq!(local_diff(top).as_deref(), Some("+6 -1"));
+        // Only binary or empty files: dirty, no lines.
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "more"]);
+        assert_eq!(local_diff(top), None);
+        std::fs::write(dir.path().join("bin2"), b"\0").unwrap();
+        assert_eq!(local_diff(top).as_deref(), Some("changed"));
         // A linked worktree names its branch; the main checkout does not.
         let wt = dir.path().join("wt");
         git(&["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
