@@ -1951,26 +1951,36 @@ fn worktree_branch(top: &str) -> Option<String> {
 /// `+a -d` the checkout at `top` has not committed, new untracked files'
 /// lines counted as added, as the diff pane shows them; `None` when clean.
 ///
-/// One `git status` walks the checkout once (the walk for untracked files is
-/// nearly all the cost in a large one); a clean checkout stops there.
+/// One `git status` walks the checkout once; a clean checkout stops there.
+/// Finding untracked files is nearly all its cost in a large checkout, so it
+/// uses git's untracked cache (`core.untrackedCache`, kept in the index):
+/// only folders changed since the cache was written are read again (0.3 s →
+/// 0.03 s on 20k files). The cache works only when untracked folders show
+/// whole (`-unormal`); their files are listed after, in one `git ls-files`.
 fn local_diff(top: &str) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
-    // Raw bytes, not `git_in`: a file name need not be UTF-8.
+    // Writing the cache holds the index lock the whole run, which would fail
+    // a `git commit` started meanwhile: write it at most once a minute per
+    // checkout, and read it without the lock otherwise.
+    let write = cache_due(top);
+    // (`main` turns optional locks off for every git this plugin runs.)
     let out = Command::new("git")
-        .args(["-C", top, "--no-optional-locks", "status"])
-        .args(["--porcelain=v1", "-z", "--untracked-files=all"])
+        .env("GIT_OPTIONAL_LOCKS", if write { "1" } else { "0" })
+        .args(["-C", top, "-c", "core.untrackedCache=true"])
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
         .output()
         .ok()?;
     if !out.status.success() || out.stdout.is_empty() {
         return None;
     }
-    let (mut new, mut tracked) = (0, false);
+    let (mut new, mut tracked, mut dirs) = (0, false, Vec::new());
+    let count = |path: &[u8]| text_lines(&Path::new(top).join(std::ffi::OsStr::from_bytes(path)));
     let mut entries = out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty());
     while let Some(entry) = entries.next() {
         match entry.strip_prefix(b"?? ") {
-            Some(path) => {
-                new += text_lines(&Path::new(top).join(std::ffi::OsStr::from_bytes(path)))
-            }
+            // A new folder: its files are listed below.
+            Some(dir) if dir.ends_with(b"/") => dirs.push(std::ffi::OsStr::from_bytes(dir)),
+            Some(path) => new += count(path),
             None => {
                 tracked = true;
                 // A rename or copy names its source in the next entry.
@@ -1983,6 +1993,21 @@ fn local_diff(top: &str) -> Option<String> {
             }
         }
     }
+    // The new folders' files, in one `git ls-files` (raw bytes: a file name need not be UTF-8).
+    if !dirs.is_empty() {
+        let files = Command::new("git")
+            .args(["-C", top, "--literal-pathspecs", "ls-files", "-z"])
+            .args(["--others", "--exclude-standard", "--"])
+            .args(&dirs)
+            .output()
+            .map(|o| o.stdout)
+            .unwrap_or_default();
+        new += files
+            .split(|&b| b == 0)
+            .filter(|f| !f.is_empty())
+            .map(count)
+            .sum::<u64>();
+    }
     let (added, removed) = if tracked {
         shortstat_counts(&git_in(top, &["diff", "--shortstat", "HEAD"]).unwrap_or_default())
     } else {
@@ -1990,6 +2015,25 @@ fn local_diff(top: &str) -> Option<String> {
     };
     // Binary, empty, renamed and mode-only files still make this checkout dirty.
     diff_text(added + new, removed).or(Some("changed".into()))
+}
+
+/// Whether this run should write `top`'s untracked cache: none has in the
+/// last minute (a stamp per checkout under the temporary folder says when).
+fn cache_due(top: &str) -> bool {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    top.hash(&mut h);
+    let dir = std::env::temp_dir()
+        .join("herdr-sim")
+        .join("untracked-cache");
+    let stamp = dir.join(format!("{:016x}", h.finish()));
+    let fresh = std::fs::metadata(&stamp)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < Duration::from_secs(60)));
+    if !fresh {
+        let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&stamp, ""));
+    }
+    !fresh
 }
 
 /// Lines in the text file at `path`, as git counts them; none for a binary
@@ -2543,9 +2587,14 @@ mod tests {
         // A new folder's files each count; a rename lists its source too, which is no new file.
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub/x.txt"), "1\n").unwrap();
+        std::fs::create_dir(dir.path().join("sub/deep")).unwrap();
+        std::fs::write(dir.path().join("sub/deep/y.txt"), "1\n2\n").unwrap();
         git(&["add", "a.txt"]);
         git(&["mv", "a.txt", "renamed.txt"]);
-        assert_eq!(local_diff(top).as_deref(), Some("+6 -1"));
+        assert_eq!(local_diff(top).as_deref(), Some("+8 -1"));
+        // The first look wrote git's untracked cache (the index's `UNTR` extension).
+        let index = std::fs::read(dir.path().join(".git/index")).unwrap();
+        assert!(index.windows(4).any(|w| w == b"UNTR"));
         // Only binary or empty files: dirty, no lines.
         git(&["add", "-A"]);
         git(&["commit", "-qm", "more"]);
