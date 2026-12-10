@@ -169,9 +169,10 @@ export default class SimRails extends View {
         edge = f;
       }
       if (edge !== me.pane) {
-        // Closing this pane ends this task: the split and the focus go first.
-        this.closing = true;
-        await app("pane.split", { direction: "right", pane: edge, mod: MOD, props: { ...(props() ?? {}), placed: true } });
+        // Closing this pane ends this task: the split and the focus go first. A split that
+        // made no pane leaves the rails where they opened.
+        const r = await app("pane.split", { direction: "right", pane: edge, mod: MOD, props: { ...(props() ?? {}), placed: true } });
+        this.closing = r.code === 0 && Boolean((JSON.parse(r.stdout) as { pane?: string }).pane);
       }
     } catch { /* left where it opened */ }
     if (back) await app("pane.focus", { pane: back }).catch((): void => undefined);
