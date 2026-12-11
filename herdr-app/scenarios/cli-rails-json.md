@@ -3,7 +3,7 @@
 **What this covers**: `--rails-json` (`changes::app_json`), `claude_session_for_pid`,
 the strict flag check in `main`, the app cache (incremental transcript scan,
 branch PR via `Cache::branch_state`), the details cache (`fresh`, failed
-fetches) and the task scan (`tasks.rs`, `app-tasks.json`). If the panel's data is wrong, one of these steps catches it.
+fetches) and the task scan (`tasks.rs`, `app-tasks-v2.json`). If the panel's data is wrong, one of these steps catches it.
 
 ## Pre-state
 - A release build of this checkout: `cargo build --release`; `B=target/release/herdr-sim`.
@@ -51,7 +51,7 @@ fetches) and the task scan (`tasks.rs`, `app-tasks.json`). If the panel's data i
    `status` null, `started` the record's time, and `output` null or its output
    file (compare those fields, not the whole object).
    Second run: the same with `status` `completed`. Fails if the task appears twice
-   (the scan didn't resume from `app-tasks.json`) or never completes.
+   (the scan didn't resume from `app-tasks-v2.json`) or never completes.
 10. Worktree: `branch.url` `https://github.com/baleen37/herdr-sim/pull/61`,
    `MERGED`; `environment` names the worktree's folder, `~`-shortened parent,
    branch and `baleen37/herdr-sim`. Outside git: `branch` null and
