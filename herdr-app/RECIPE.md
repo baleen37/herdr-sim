@@ -37,7 +37,7 @@ herdr-sim's side rail for the Herdr app, modeled on Claude Code's right rail: a 
 
 ## Built from
 
-- **Keys** (`keys.json`): `global` → `cmd-shift-a: pane.split {direction: right, mod: sim-rails}`; `cmd-shift-s: tab.settle` (put the tab away); `alt-1`…`alt-9`, `alt-0`: `agent.select:1`…`10` (the Nth agent in the Agents list), as the old herdr-sim layout's keys; `mod:sim-rails` → `cmd-shift-a: pane.close`. Merged by `scripts/install.sh` without replacing a key the person bound.
+- **Keys** (`keys.json`): `global` → `cmd-shift-a: pane.split {direction: right, mod: sim-rails}`; `alt-1`…`alt-9`, `alt-0`: `agent.select:1`…`10` (the Nth agent in the Agents list), as the old herdr-sim layout's keys; `mod:sim-rails` → `cmd-shift-a: pane.close`. Merged by `scripts/install.sh` without replacing a key the person bound.
 - **Mod** `mods/sim-rails/`, built by `tsc` from `src/` (the built `.js` is committed, since Herdr loads it): `main.ts` is the rails; `links.ts` holds the `--rails-json` types and pure helpers (`repoOf`, `stateOf`, `splitDiff`, `ago`), tested under node in `tests/`. `mod.json`: `place: none`, `focusable`, a palette entry.
 - **herdr-sim**: `--rails-json` (`changes::app_json`, `environment`, `app_changes`) and `tasks.rs` (`claude_tasks`, `codex_tasks`, `TaskState`). `--diff-pane` (`diff::run`).
 - **herdr**: `agents`, `panes`, `focused`, `theme`, `terminals`, `settings`, `exec`, `run` (`pane.split`, `pane.close`, `pane.rename`, `pane.go`), `nextCommand`, `props` (`bin`, the herdr-sim to run, default `herdr-sim` on PATH), `window`, `checking` (under `herdr-app check` the rails only draw: no herdr-sim run, no timers).

@@ -1,7 +1,6 @@
 {
   "global": {
     "cmd-shift-a": { "command": "pane.split", "args": { "direction": "right", "mod": "sim-rails" } },
-    "cmd-shift-s": "tab.settle",
     "alt-1": "agent.select:1",
     "alt-2": "agent.select:2",
     "alt-3": "agent.select:3",
