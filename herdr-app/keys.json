@@ -13,6 +13,8 @@
     "alt-0": "agent.select:10",
     "alt-up": "agent.prev",
     "alt-down": "agent.next",
+    "alt-[": "agent.prev",
+    "alt-]": "agent.next",
     "ctrl-[": "space.prev",
     "ctrl-]": "space.next"
   },
